@@ -1,0 +1,37 @@
+ datasetid:ALMA02181989, FRAMEID:ALMA02181989, BTYPE: Intensity, BUNIT: Jy/beam, IGNRVAL:  -1.0000000150474662E+030
+ LINE: , FILTER: , RADESYS: ICRS, RA: , DEC: , SPECSYS: LSRK, TIMESYS: UTC, OBJECT: NGC4303, DATE-OBS: 2025-10-25T16:06:47.472000
+ RESTFRQ:    115271202000.00000      BMAJ:    4.7734666678349998E-005 , BMIN:    3.9177841753639997E-005 , BPA:   -81.020675488289996
+ OBSRA:    185.47886708330000      OBSDEC:    4.4737780555560001      , DATAMIN:   -1.2568567879500000E-002 , DATAMAX:    1.2866034172479999E-002
+ CRVAL1:    185.47886708330000      , CDELT1:   -7.5000000000000002E-006 , CRPIX1:    1126.0000000000000
+ CRVAL2:    4.4737780555560001      , CDELT2:    7.5000000000000002E-006 , CRPIX2:    1126.0000000000000
+ CRVAL3:    114201559729.20000      , CDELT3:    488276.59999080002      , CRPIX3:    1.0000000000000000
+ CUNIT1: deg, CTYPE1: RA---SIN
+ CUNIT2: deg, CTYPE2: DEC--SIN
+ CUNIT3: Hz, CTYPE3: FREQ
+ CD1_1:                        NaN CD1_2:                        NaN
+ CD2_1:                        NaN CD2_2:                        NaN
+ BIN_FCT1:            1 BIN_FCT2:            1
+ IS_STOKES:  T , IS_OPTICAL:  F , IS_XRAY:  F , IS_SPECTRUM:  F , FLUX:
+ has_frequency: T , has_velocity: F , frame_multiplier =    1.0000000000000000
+ dmin:  -1.25685679E-02              NaN              NaN              NaN dmax:   1.28660342E-02              NaN              NaN              NaN dmedian:   1.04204219E-07              NaN              NaN              NaN
+ dmad:   1.85108697E-03              NaN              NaN              NaN dmadP:   1.87397026E-03              NaN              NaN              NaN dmadN:   1.82873860E-03              NaN              NaN              NaN video: T
+ current:                 1916 total:                 1916
+ datasetid:ALMA02181989, FRAMEID:ALMA02181989, BTYPE: Intensity, BUNIT: Jy/beam, IGNRVAL:  -1.0000000150474662E+030
+ LINE: , FILTER: , RADESYS: ICRS, RA: , DEC: , SPECSYS: LSRK, TIMESYS: UTC, OBJECT: NGC4303, DATE-OBS: 2025-10-25T16:06:47.472000
+ RESTFRQ:    115271202000.00000      BMAJ:    4.7734666678349998E-005 , BMIN:    3.9177841753639997E-005 , BPA:   -81.020675488289996
+ OBSRA:    185.47886708330000      OBSDEC:    4.4737780555560001      , DATAMIN:   -1.2568567879500000E-002 , DATAMAX:    1.2866034172479999E-002
+ CRVAL1:    185.47886708330000      , CDELT1:   -7.5000000000000002E-006 , CRPIX1:    1126.0000000000000
+ CRVAL2:    4.4737780555560001      , CDELT2:    7.5000000000000002E-006 , CRPIX2:    1126.0000000000000
+ CRVAL3:    114201559729.20000      , CDELT3:    488276.59999080002      , CRPIX3:    1.0000000000000000
+ CUNIT1: deg, CTYPE1: RA---SIN
+ CUNIT2: deg, CTYPE2: DEC--SIN
+ CUNIT3: Hz, CTYPE3: FREQ
+ CD1_1:                        NaN CD1_2:                        NaN
+ CD2_1:                        NaN CD2_2:                        NaN
+ BIN_FCT1:            1 BIN_FCT2:            1
+ IS_STOKES:  T , IS_OPTICAL:  F , IS_XRAY:  F , IS_SPECTRUM:  F , FLUX:
+ has_frequency: T , has_velocity: F , frame_multiplier =    1.0000000000000000
+ dmin:  -1.25685679E-02              NaN              NaN              NaN dmax:   1.28660342E-02              NaN              NaN              NaN dmedian:   1.04204219E-07              NaN              NaN              NaN
+ dmad:   1.85108697E-03              NaN              NaN              NaN dmadP:   1.87397026E-03              NaN              NaN              NaN dmadN:   1.82873860E-03              NaN              NaN              NaN video: T
+make: *** [Makefile:319: run] Segmentation fault (コアダンプしました)
+[chris@grid00 FITSWEBQLSE]$
