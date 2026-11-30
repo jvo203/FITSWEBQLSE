@@ -165,7 +165,7 @@ end
 conn = connect_db("alma")
 
 threshold = 20 #GB
-large_threshold = 40 #GB
+large_threshold = 60 #GB, was 40 but the SSD cache is getting full, so let's try 60GB
 start_date = "2023-02-01"
 
 # get the start_date from the command line argument (if there is one)
