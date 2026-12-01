@@ -67,7 +67,7 @@ end
 conn = connect_db("alma")
 
 threshold = 20 #GB
-large_threshold = 40 #GB
+large_threshold = 60 #GB
 start_date = "2000-01-01"
 
 res = get_datasets(conn, threshold, start_date)
