@@ -1,4 +1,5 @@
 using LibPQ, Tables
+using Sockets
 
 function connect_db(db_name)
     user = String(UInt8.([106])) * String(UInt8.([118])) * String(UInt8.([111]))
@@ -106,6 +107,10 @@ function move_dataset_cache(datasetid, src_cache, dst_cache)
     end
 
     rm(src; recursive=true)
+    hostname = first(split(gethostname(), '.'))
+    open("$(hostname).log", "a") do log
+        println(log, datasetid)
+    end
     println("Successfully moved cache for dataset $(datasetid) from $(src) to $(dst)")
 
     return true
