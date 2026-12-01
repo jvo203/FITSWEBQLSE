@@ -81,7 +81,7 @@ total_count = length(ids) # number of datasets to check
 
 println("Total number of datasets to check: $(total_count)")
 
-# verify if the datasets are can be accessed
+# verify if the datasets can be accessed
 count = 1
 for (datasetid, file_size, path, date) in zip(ids, sizes, paths, dates)
     global count
