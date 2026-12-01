@@ -119,8 +119,8 @@ end
 
 conn = connect_db("alma")
 
-threshold1 = 40 #GB
-threshold2 = 60 #GB
+threshold1 = 40 #GiB
+threshold2 = 60 #GiB
 start_date = "2000-01-01"
 ssd_cache = "/ssd/cache"
 hdd_cache = "/data/cache"
@@ -145,12 +145,12 @@ for (datasetid, file_size, path, date) in zip(ids, sizes, paths, dates)
     total_size += file_size
 
     println(
-        "\nMoving cache for #$count/$total_count :: $datasetid :: $(round(file_size / 1024^3,digits=1)) GB, registration date: $date",
+        "\nMoving cache for #$count/$total_count :: $datasetid :: $(round(file_size / 1024^3,digits=1)) GiB, registration date: $date",
     )
 
     move_dataset_cache(datasetid, ssd_cache, hdd_cache)
     count += 1
 end
 
-println("Total size of datasets to check: $(round(total_size / 1024^3, digits=1)) GB")
+println("Total size of datasets to check: $(round(total_size / 1024^3, digits=1)) GiB")
 close(conn)
