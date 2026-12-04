@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-10-05.0";
+    return "JS2026-12-04.0";
 }
 
 function uuidv4() {
@@ -15042,6 +15042,54 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
     else
         var strokeStyle = "black";
 
+    let pointerStart = null;
+    const pointerNamespace = ".open" + index;
+
+    function open_single_dataset() {
+        const paramName = isLocal ? "filename" : "datasetId";
+        const url = new URL(window.location.href);
+        const selectedValue = url.searchParams.get(paramName + index);
+
+        if (selectedValue === null) {
+            console.error("Could not find the selected image parameter:", paramName + index);
+            return;
+        }
+
+        for (const key of Array.from(url.searchParams.keys())) {
+            if (key.startsWith(paramName) && /^\d+$/.test(key.slice(paramName.length)))
+                url.searchParams.delete(key);
+        }
+
+        url.searchParams.set(paramName, selectedValue);
+        window.location.assign(url.href);
+    }
+
+    svg.on("pointerdown" + pointerNamespace, function (event) {
+        if (event.target.id !== "image_rectangle" + index || !event.isPrimary || event.button !== 0)
+            return;
+
+        pointerStart = {
+            id: event.pointerId,
+            x: event.clientX,
+            y: event.clientY
+        };
+    })
+        .on("pointerup" + pointerNamespace, function (event) {
+            if (pointerStart === null || event.pointerId !== pointerStart.id)
+                return;
+
+            const distance = Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y);
+            const releasedOnImage = event.target.classList.contains("image_rectangle");
+            pointerStart = null;
+
+            if (distance <= 5 && releasedOnImage)
+                open_single_dataset();
+        })
+        .on("pointercancel" + pointerNamespace, function (event) {
+            if (pointerStart !== null && event.pointerId === pointerStart.id)
+                pointerStart = null;
+        });
+
     //svg image rectangle for zooming-in
     var rect = svg.append("rect")
         .attr("id", "image_rectangle" + index)
@@ -15057,54 +15105,6 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
         .attr("opacity", (index == va_count) ? 0.5 : 0.0)
         .call(drag)
         .call(zoom)
-        .on("click", function () {
-            if (isLocal) {
-                //parse window.location to get the value of filename<index>
-                let params = window.location.search.split("&");
-                //console.log('URL PARAMS:', params);
-
-                let search = 'filename' + index;
-
-                for (let i = 0; i < params.length; i++) {
-                    if (params[i].indexOf(search) > -1) {
-                        //console.log("found a parameter", params[i]);
-                        let values = params[i].split("=");
-
-                        if (values.length > 1) {
-                            let val = values[values.length - 1];
-                            //console.log('VALUE:', val);
-
-                            window.location = window.location + '&filename=' + val;
-
-                            //window.location = window.location + '&filename=' + encodeURIComponent(datasetId[index-1]) ;
-                        }
-                    }
-                }
-            }
-            else {
-                //parse window.location to get the value of datasetId<index>
-                let params = window.location.search.split("&");
-                //console.log('URL PARAMS:', params);
-
-                let search = 'datasetId' + index;
-
-                for (let i = 0; i < params.length; i++) {
-                    if (params[i].indexOf(search) > -1) {
-                        //console.log("found a parameter", params[i]);
-                        let values = params[i].split("=");
-
-                        if (values.length > 1) {
-                            let val = values[values.length - 1];
-                            //console.log('VALUE:', val);
-
-                            window.location = window.location + '&datasetId=' + val;
-
-                            //window.location = window.location + '&datasetId=' + encodeURIComponent(datasetId[index-1]) ;
-                        }
-                    }
-                }
-            }
-        })
         .on("mouseenter", function (event) {
             hide_navigation_bar();
             console.log("switching active view to", d3.select(this).attr("id"));
