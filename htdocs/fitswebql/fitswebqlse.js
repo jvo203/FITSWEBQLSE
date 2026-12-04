@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-04.0";
+    return "JS2026-12-04.1";
 }
 
 function uuidv4() {
@@ -14982,9 +14982,12 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
 
     //set up the spectrum rendering loop
     function update_spectrum() {
+        if (windowLeft) {
+            svgNode.__spectrumLoopRunning = false;
+            return;
+        }
 
-        if (!windowLeft)
-            requestAnimationFrame(update_spectrum);
+        requestAnimationFrame(update_spectrum);
 
         //spectrum
         try {
@@ -15035,6 +15038,7 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
         .on('wheel.body', e => { });
 
     var svg = d3.select("#FrontSVG");
+    var svgNode = svg.node();
 
     //add a bounding box
     if (theme == 'light')
@@ -15106,6 +15110,10 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
         .call(drag)
         .call(zoom)
         .on("mouseenter", function (event) {
+            if (svgNode.__activeImageRectangle === index && !windowLeft)
+                return;
+
+            svgNode.__activeImageRectangle = index;
             hide_navigation_bar();
             console.log("switching active view to", d3.select(this).attr("id"));
 
@@ -15122,7 +15130,10 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
             for (let i = 0; i < va_count; i++)
                 spectrum_stack[i] = [];
 
-            requestAnimationFrame(update_spectrum);
+            if (!svgNode.__spectrumLoopRunning) {
+                svgNode.__spectrumLoopRunning = true;
+                requestAnimationFrame(update_spectrum);
+            }
 
             var imageElements = document.getElementsByClassName("image_rectangle");
 
