@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-04.1";
+    return "JS2026-12-04.2";
 }
 
 function uuidv4() {
@@ -11494,10 +11494,14 @@ function display_preferences(index) {
             .attr("class", "control-label")
             .html("moment map:&nbsp; ");
 
+        const momentMapOptions = composite_view
+            ? "<option value='mean'>mean (-1)</option><option value='integrated'>integrated (0)</option>"
+            : "<option value='mean'>mean (-1)</option><option value='integrated'>integrated (0)</option><option value='velocity'>velocity (1)</option><option value='dispersion'>dispersion σ (2)</option><option value='maximum'>maximum (8)</option>";
+
         tmpA.append("select")
             .attr("id", "moment_map")
             .attr("onchange", "javascript:change_moment_map();")
-            .html("<option value='mean'>mean (-1)</option><option value='integrated'>integrated (0)</option><option value='velocity'>velocity (1)</option><option value='dispersion'>dispersion σ (2)</option><option value='maximum'>maximum (8)</option>");
+            .html(momentMapOptions);
 
         document.getElementById('moment_map').value = moment_map;
     }
@@ -22337,6 +22341,10 @@ async function mainRenderer() {
         video_fps_control = localStorage.getItem("video_fps_control");
 
     composite_view = (parseInt(votable.getAttribute('data-composite')) == 1) ? true : false;
+    if (composite_view && window.location.search.indexOf('fugin') > 0)
+        moment_map = "mean";
+    else if (composite_view && moment_map != "mean" && moment_map != "integrated")
+        moment_map = "integrated";
     // composite_view = false; // an override during development
     console.log("composite view:", composite_view);
 
