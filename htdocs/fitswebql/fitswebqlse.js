@@ -6474,14 +6474,15 @@ async function open_websocket_connection(_datasetId, index) {
                         offset += 4;
                         console.log("type: image, no_planes:", no_planes);
 
-                        if (no_planes != plane_count) {
+                        let expectedPlanes = moment_map == "mean" || moment_map == "integrated" ? plane_count : 1;
+                        if (no_planes != expectedPlanes) {
                             show_critical_error();
                             return;
                         }
 
-                        var tone_array = new Array(plane_count);
+                        var tone_array = new Array(no_planes);
 
-                        for (let i = 1; i <= plane_count; i++) {
+                        for (let i = 1; i <= no_planes; i++) {
                             let tone_mapping = new Object();
                             let p = 0.5;
                             tone_mapping.lmin = Math.log(p);
@@ -6606,7 +6607,7 @@ async function open_websocket_connection(_datasetId, index) {
 
                             // decompressZFP returns std::vector<float>
                             // decompressZFPimage returns Float32Array but emscripten::typed_memory_view is buggy
-                            var res = WASM.decompressZFPimage(img_width, img_height, plane_count, frame_pixels);
+                            var res = WASM.decompressZFPimage(img_width, img_height, no_planes, frame_pixels);
                             const pixels = WASM.HEAPF32.slice(res[0] / 4, res[0] / 4 + res[1]);
 
                             var res = WASM.decompressLZ4mask(img_width, img_height, frame_mask);
@@ -6617,10 +6618,10 @@ async function open_websocket_connection(_datasetId, index) {
                             // console.log("image width: ", img_width, "height: ", img_height, "elapsed: ", elapsed, "[ms]");
 
                             if (!spectrum_view) {
-                                var StokesP = new Array(plane_count);
+                                var StokesP = new Array(no_planes);
 
-                                if (plane_count > 1) {
-                                    for (let i = 0; i < plane_count; i++) {
+                                if (no_planes > 1) {
+                                    for (let i = 0; i < no_planes; i++) {
                                         // extract each plane from pixels
                                         let pixels_i = pixels.slice(i * img_width * img_height, (i + 1) * img_width * img_height);
                                         process_hdr_image(img_width, img_height, pixels_i, alpha, tone_array[i], i + 1);
@@ -6634,8 +6635,8 @@ async function open_websocket_connection(_datasetId, index) {
                                 if (displayContours)
                                     update_contours();
 
-                                if (plane_count > 1 && va_count == 1 && has_polarisation) {
-                                    polarisation = compute_polarisation(StokesP, alpha, plane_count);
+                                if (no_planes > 1 && va_count == 1 && has_polarisation) {
+                                    polarisation = compute_polarisation(StokesP, alpha, no_planes);
                                     polarisation.pol_width = img_width;
                                     polarisation.pol_height = img_height;
                                     console.log("polarisation:", polarisation);
@@ -6668,10 +6669,10 @@ async function open_websocket_connection(_datasetId, index) {
                         var histogram = new Int32Array(received_msg, offset, nbins);
                         offset += nbins * 4;
 
-                        if (plane_count > 1) {
-                            nbins = histogram.length / plane_count;
+                        if (no_planes > 1) {
+                            nbins = histogram.length / no_planes;
 
-                            for (let i = 0; i < plane_count; i++) {
+                            for (let i = 0; i < no_planes; i++) {
                                 fitsContainer[i].histogram = histogram.slice(i * nbins, (i + 1) * nbins);
                             }
                         } else {
