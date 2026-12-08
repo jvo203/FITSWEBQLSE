@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-04.2";
+    return "JS2026-12-08.0";
 }
 
 function uuidv4() {
@@ -11539,6 +11539,25 @@ function change_intensity_plane() {
 
     console.log("change_intensity_plane: index = ", index);
 
+    let momentMapChanged = false;
+    let momentMapSelect = document.getElementById("moment_map");
+
+    if (momentMapSelect != null) {
+        let isMultiPlane = plane_count > 1;
+        let disableHigherMoments = isMultiPlane && index != 1;
+        for (let option of momentMapSelect.options) {
+            if (option.value != "mean" && option.value != "integrated")
+                option.disabled = disableHigherMoments;
+        }
+
+        if (isMultiPlane) {
+            let defaultMomentMap = window.location.search.indexOf('fugin') > 0 ? "mean" : "integrated";
+            momentMapChanged = moment_map != defaultMomentMap;
+            momentMapSelect.value = defaultMomentMap;
+            moment_map = defaultMomentMap;
+        }
+    }
+
     // clear the existing image WebGL buffers
     clear_webgl_image_buffers(previous_plane);
 
@@ -11609,6 +11628,9 @@ function change_intensity_plane() {
 
     // flip the previous plane to the new plane
     previous_plane = index;
+
+    if (momentMapChanged)
+        change_moment_map();
 
     // schedule a redraw using setTimeout to allow the WebGL canvas to update
     setTimeout(function () {
