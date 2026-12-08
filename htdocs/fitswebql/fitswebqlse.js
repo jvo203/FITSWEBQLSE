@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-08.0";
+    return "JS2026-12-08.1";
 }
 
 function uuidv4() {
@@ -10158,6 +10158,25 @@ function change_moment_map() {
 
     console.log("new moment map:", moment_map);
 
+    displayPolarisation = moment_map == "mean" || moment_map == "integrated"
+        ? localStorage_read_boolean("displayPolarisation", true)
+        : false;
+
+    let polarisationMenu = document.getElementById("displayPolarisation");
+    if (polarisationMenu != null) {
+        polarisationMenu.innerHTML = displayPolarisation
+            ? '<span class="fas fa-check-square"></span> polarisation'
+            : '<span class="far fa-square"></span> polarisation';
+    }
+
+    let polarisationDisplay = displayPolarisation ? "block" : "none";
+    let polarisationCanvas = document.getElementById("PolarisationCanvas");
+    let polarisationViewport = document.getElementById("PolarisationViewport");
+    if (polarisationCanvas != null)
+        polarisationCanvas.style.display = polarisationDisplay;
+    if (polarisationViewport != null)
+        polarisationViewport.style.display = polarisationDisplay;
+
     display_hourglass();
 
     image_count = 0;
@@ -10180,8 +10199,11 @@ function change_moment_map() {
             colourmap = "wolfram";
 
             if (!composite_view) {
-                for (let index = 1; index <= va_count; index++)
-                    document.getElementById('colourmap' + index).value = colourmap;
+                for (let index = 1; index <= Math.max(va_count, plane_count); index++) {
+                    let colourmapSelect = document.getElementById('colourmap' + index);
+                    if (colourmapSelect != null)
+                        colourmapSelect.value = colourmap;
+                }
             }
         }
     } else if (previous_colourmap != null) {
@@ -10190,8 +10212,11 @@ function change_moment_map() {
         previous_colourmap = null;
 
         if (!composite_view) {
-            for (let index = 1; index <= va_count; index++)
-                document.getElementById('colourmap' + index).value = colourmap;
+            for (let index = 1; index <= Math.max(va_count, plane_count); index++) {
+                let colourmapSelect = document.getElementById('colourmap' + index);
+                if (colourmapSelect != null)
+                    colourmapSelect.value = colourmap;
+            }
         }
     }
 
@@ -11559,6 +11584,9 @@ function change_intensity_plane() {
         }
     }
 
+    if (momentMapChanged)
+        change_moment_map();
+
     // clear the existing image WebGL buffers
     clear_webgl_image_buffers(previous_plane);
 
@@ -11629,9 +11657,6 @@ function change_intensity_plane() {
 
     // flip the previous plane to the new plane
     previous_plane = index;
-
-    if (momentMapChanged)
-        change_moment_map();
 
     // schedule a redraw using setTimeout to allow the WebGL canvas to update
     setTimeout(function () {
