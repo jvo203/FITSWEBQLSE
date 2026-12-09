@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-09.0";
+    return "JS2026-12-09.1";
 }
 
 function uuidv4() {
@@ -2228,13 +2228,22 @@ function crosshair_move(event) {
     // get the FITS data container
     let fitsData = fitsContainer[va_count - 1];
 
-    // get the 'PVCanvas2'
+    // get the source-resolution alpha canvas for the P-V image
     let canvas = document.getElementById("PVCanvas2");
 
-    // apply a 10-pixel correction to x and y
-    let coordX = tooltipX - 10;
-    let coordY = tooltipY - 10;
-    let pixel = canvas.getContext('2d').getImageData(coordX, coordY, 1, 1).data;
+    let canvasPixelX = Math.trunc(tooltipX - 10);
+    let canvasPixelY = Math.trunc(tooltipY - 10);
+    let plotX = canvasPixelX + 0.5 - (_svg_left - 10);
+    let plotY = canvasPixelY + 0.5 - (_svg_top - 10);
+    let pixelX = Math.floor((_svg_width - plotX) * canvas.width / _svg_width);
+    let pixelY = Math.floor(
+        (canvas.dataset.flipY == "true" ? _svg_height - plotY : plotY) *
+        canvas.height / _svg_height
+    );
+    pixelX = clamp(pixelX, 0, canvas.width - 1);
+    pixelY = clamp(pixelY, 0, canvas.height - 1);
+
+    let pixel = canvas.getContext('2d').getImageData(pixelX, pixelY, 1, 1).data;
 
     // read the original value from the alpha channel
     let alpha = pixel[3];
@@ -7127,6 +7136,8 @@ async function open_websocket_connection(_datasetId, index) {
                             //place the image onto the PV canvas
                             var c = document.getElementById('PVCanvas');
                             var c2 = document.getElementById('PVCanvas2');
+                            c2.width = pv_width;
+                            c2.height = pv_height;
                             var dst_width = c.width / 2;
                             var dst_height = c.height;
                             var offset = 0.05 * c.height;
@@ -7145,37 +7156,27 @@ async function open_websocket_connection(_datasetId, index) {
                             ctx.msImageSmoothingEnabled = false;
                             ctx.imageSmoothingEnabled = false;
 
-                            var ctx2 = c2.getContext("2d"/*, { willReadFrequently: true }*/); // runs out of memory if willReadFrequently is set to true
-                            ctx2.webkitImageSmoothingEnabled = false;
-                            ctx2.msImageSmoothingEnabled = false;
-                            ctx2.imageSmoothingEnabled = false;
+                            // Keep the readback canvas source-sized to avoid a large read-optimized backing store.
+                            var ctx2 = c2.getContext("2d", { willReadFrequently: true });
+                            ctx2.putImageData(pvData, 0, 0);
 
                             // clear the right half of the PV canvas
                             ctx.clearRect(c.width / 2, 0, c.width, c.height);
-                            ctx2.clearRect(c2.width / 2, 0, c2.width, c2.height);
 
                             // save the current transformation matrix
                             ctx.save();
-                            ctx2.save();
 
-                            var flipY = false;
+                            var flipY = vmin < vmax;
+                            c2.dataset.flipY = String(flipY);
 
                             if (vmin < vmax) {
                                 // flip both the X and Y axes
                                 ctx.translate(c.width, c.height + offset);
                                 ctx.scale(-1, -1); // X was -1
-
-                                ctx2.translate(c.width, c.height + offset);
-                                ctx2.scale(-1, -1); // X was -1
-
-                                flipY = true;
                             } else {
                                 // flip the X axis only
                                 ctx.translate(c.width, offset);
                                 ctx.scale(-1, 1); // X was -1
-
-                                ctx2.translate(c.width, offset);
-                                ctx2.scale(-1, 1); // X was -1
 
                                 // swap vmin and vmax
                                 let tmp = vmin;
@@ -7185,7 +7186,6 @@ async function open_websocket_connection(_datasetId, index) {
 
                             // then place the new PV diagram onto the ctx canvas
                             // ctx.drawImage(pvCanvas, 0, 0, pv_width, pv_height, 3 * dst_width / 2 - img_width / 2, (dst_height - img_height) / 2, img_width, img_height); // normal X axis
-                            ctx2.drawImage(pvCanvas, 0, 0, pv_width, pv_height, (dst_width - img_width) / 2, (dst_height - img_height) / 2, img_width, img_height); // the X axis has been reversed
 
                             // set the alpha channel to 255 for pvData
                             var data = pvData.data;
@@ -7201,7 +7201,6 @@ async function open_websocket_connection(_datasetId, index) {
 
                             // restore the transformation matrix
                             ctx.restore();
-                            ctx2.restore();
 
                             if (va_count == 1) {
                                 pv_axes(3 * dst_width / 2 - img_width / 2, offset + (dst_height - img_height) / 2, img_width, img_height, vmin, vmax, pmin[0], pmax[0], pmean[0], pstd[0], pvx1, pvy1, pvx2, pvy2);
@@ -13715,8 +13714,8 @@ function pv_event(event) {
 
             div.append("canvas")
                 .attr("id", "PVCanvas2")
-                .attr("width", width)
-                .attr("height", height)
+                .attr("width", 1)
+                .attr("height", 1)
                 .attr('style', 'position: fixed; left: 10px; top: 10px; visibility: hidden;');
 
             div.append("canvas")
