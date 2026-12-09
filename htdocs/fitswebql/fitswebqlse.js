@@ -18471,7 +18471,8 @@ function pv_contour(left, top, width, height, pvCanvas, flipY, pv_width, pv_heig
         d3.select("#PVAXISLINE").moveToFront();
     }
 
-    if (!displayPVContours) return;
+    const contourSvg = document.getElementById("PVContourSVG");
+    if (!displayPVContours || contourSvg == null) return;
 
     if (va_count == 1) {
         var pv_pixels = WASM.decompressZFP2D(pv_width, pv_height, frame_pv);
@@ -18588,13 +18589,16 @@ function pv_contour(left, top, width, height, pvCanvas, flipY, pv_width, pv_heig
 
         CRWORKER.addEventListener('message', function (e) {
             //console.log('Worker said: ', e.data);
+            if (document.getElementById("PVContourSVG") !== contourSvg)
+                return;
+
             completed_levels++;
 
             var isoBands = [];
             isoBands.push({ "coords": e.data, "level": i, "val": zs[i] });
 
             //plot the isoBands
-            var elem = d3.select("#PVContourSVG");
+            var elem = d3.select(contourSvg);
             var width = parseFloat(elem.attr("width"));
             var height = parseFloat(elem.attr("height"));
 
@@ -18627,7 +18631,7 @@ function pv_contour(left, top, width, height, pvCanvas, flipY, pv_width, pv_heig
 
             // x,y attributes should not be needed as we set the width and height of the SVG
             // to match the P-V diagram canvas size
-            d3.select("#PVContourSVG").append("svg")
+            d3.select(contourSvg).append("svg")
                 .attr("id", "PVContourPlot")
                 /*.attr("x", parseFloat(elem.attr("x")))
                 .attr("y", parseFloat(elem.attr("y")))*/
