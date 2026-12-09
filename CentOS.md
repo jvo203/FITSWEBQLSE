@@ -75,12 +75,12 @@ gpgkey=https://yum.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.
 
     sudo dnf install libmicrohttpd-devel
 
-    ('--enable-experimental' is needed for websocket support, define MICROWS in the Makefile)
+    alternatively (for the latest version):    
 
     wget https://ftpmirror.gnu.org/libmicrohttpd/libmicrohttpd-latest.tar.gz
     tar zxvf libmicrohttpd-latest.tar.gz
-    cd libmicrohttpd-1.0.2
-    ./configure --enable-experimental
+    cd libmicrohttpd-1.0.11
+    ./configure
     make
     sudo make install
 
