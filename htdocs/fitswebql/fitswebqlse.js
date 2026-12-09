@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-08.1";
+    return "JS2026-12-09.0";
 }
 
 function uuidv4() {
@@ -13640,6 +13640,9 @@ function swap_viewports() {
 function pv_event(event) {
     // console.log("pv_event");
 
+    if (moment_map != "mean" && moment_map != "integrated")
+        return;
+
     let fitsData = fitsContainer[va_count - 1];
 
     if (fitsData != null) {
@@ -16403,8 +16406,9 @@ function setup_image_selection(plane_index = previous_plane) {
     let fitsData = fitsContainer[va_count - 1];
 
     if (fitsData != null) {
-        // the P-V Diagram has been disabled in the composite mode
-        if ((fitsData.depth > 1) && (va_count == 1)) {
+        // P-V diagrams are only available for mean and integrated moment maps.
+        if ((fitsData.depth > 1) && (va_count == 1) &&
+            (moment_map == "mean" || moment_map == "integrated")) {
             rect.on("click", pv_event);
         }
     }
