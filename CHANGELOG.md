@@ -1,6 +1,6 @@
 ## [5.3.0] - 2026-12-15
 
-* added higher moments M1, M2 and M8 (see a menu item _*Preferences*_ / _*moment map*_)
+* **new**: added higher moments M1, M2 and M8 (see a menu item _*Preferences*_ / _*moment map*_)
 * gracefully handle _*wire texture loading errors*_ in the 3D view
 * upgraded WebAssembly code to _*Emscripten v7*_ 
 * removed a dependency on the _*experimental*_ build flag of _*libmicrohttpd*_
