@@ -97,7 +97,7 @@ println("XML object length: ", length(xml))
 println("Compressed XML object length (LZ4HC): ", length(compressed))
 println("Compressed XML object length (BZIP2): ", length(compressed2))
 
-# write a binary file .bin with the uncompressed xml length as UInt32 and the compressed json
+# write a binary file .bin with the uncompressed xml length as UInt32 and the compressed xml
 open("../htdocs/fitswebql/glsl_shaders.bin", "w") do f
     # write(f, UInt32(length(xml))) # not needed by BZIP2 (only needed by LZ4HC)
     write(f, compressed2)
