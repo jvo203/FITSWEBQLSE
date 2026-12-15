@@ -129,9 +129,10 @@ ld: symbol(s) not found for architecture arm64
 
     or, when using the experimental libmicrohttpd websocket support (define MICROWS in the Makefile)
 
-    wget https://ftpmirror.gnu.org/libmicrohttpd/libmicrohttpd-latest.tar.gz
-    tar zxvf libmicrohttpd-latest.tar.gz
-    cd libmicrohttpd-1.0.1
+    # The experimental WebSocket extension is provided by version 1.0.2.
+    wget https://ftpmirror.gnu.org/libmicrohttpd/libmicrohttpd-1.0.2.tar.gz
+    tar zxvf libmicrohttpd-1.0.2.tar.gz
+    cd libmicrohttpd-1.0.2
     ./configure --enable-experimental
     make
     sudo make install
@@ -169,6 +170,14 @@ ld: symbol(s) not found for architecture arm64
 # 19. PostgreSQL (needed by JVO)
     brew install libpq
 
-# 20. FORTRAN formatting in Visual Studio Code
+# 20. Starlink AST
+    wget https://github.com/Starlink/ast/releases/download/v9.5.0/ast-9.5.0.tar.gz
+    tar zxvf ast-9.5.0.tar.gz
+    cd ast-9.5.0
+    ./configure --prefix=/usr/local
+    make -j16
+    sudo make install
+
+# 21. FORTRAN formatting in Visual Studio Code
     brew install fortran-language-server
     brew install findent

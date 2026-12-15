@@ -79,6 +79,21 @@ module fits
 
    end type image_spectrum_request_f
 
+   type, bind(c) :: image_moment_request_f
+      ! input
+      integer(c_int) :: x1, y1, x2, y2
+      integer(kind(integrated)) :: intensity
+      real(c_double) :: frame_start, frame_end, ref_freq, deltaV
+      logical(kind=c_bool) :: rest
+
+      ! output (a Unix pipe)
+      integer(kind=c_int) :: fd
+
+      ! dataset pointer
+      type(C_PTR) :: ptr
+
+   end type image_moment_request_f
+
    type, bind(c) :: spectrum_request_f
       ! input
       type(C_PTR) :: ra, dec
@@ -414,6 +429,25 @@ module fits
       integer(c_int64_t) :: countP(4), countN(4)
       logical(kind=c_bool) :: valid
    end type image_spectrum_request_t
+
+   type, bind(C) :: image_moment_request_t
+      type(c_ptr) :: datasetid
+      integer(c_int) :: len
+      ! input parameters
+      integer(c_int) :: x1, y1, x2, y2
+      integer(kind(integrated)) :: intensity
+      real(c_double) :: frame_start, frame_end, ref_freq, deltaV
+      logical(kind=c_bool) :: rest
+
+      ! outputs
+      type(c_ptr) :: pixels_I
+      type(c_ptr) :: pixels_Iv
+      type(c_ptr) :: pixels_Iv2
+      type(c_ptr) :: mask
+
+      integer(c_int) :: dimx
+      integer(c_int) :: dimy
+   end type image_moment_request_t
 
    type, bind(C) :: resize_task_t
       integer(c_int) :: srcWidth, srcHeight
@@ -795,6 +829,13 @@ module fits
 
          type(c_ptr), intent(in), value :: arg   ! a pointer to type(image_spectrum_request_t)
       end subroutine fetch_realtime_image_spectrum
+
+      recursive subroutine fetch_realtime_image_moments(arg) BIND(C)
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+
+         type(c_ptr), intent(in), value :: arg   ! a pointer to type(image_moment_request_t)
+      end subroutine fetch_realtime_image_moments
 
       recursive subroutine fetch_pv_diagram(arg) BIND(C)
          use, intrinsic :: ISO_C_BINDING
@@ -5231,7 +5272,7 @@ contains
                      item%frame_min(frame, plane) = frame_min
                      item%frame_max(frame, plane) = frame_max
                      ! item%frame_median(frame, plane) = median(pack(thread_buffer, data_mask))
-                     item%frame_median(frame, plane) = hist_median(pack(thread_buffer, data_mask), frame_min, frame_max)
+                     item%frame_median(frame, plane) = hist_quantile(pack(thread_buffer, data_mask), frame_min, frame_max, 0.5)
 
                      dmin(plane) = min(dmin(plane), frame_min)
                      dmax(plane) = max(dmax(plane), frame_max)
@@ -5455,7 +5496,7 @@ contains
 
       item%frame_min(frame, plane) = frame_min
       item%frame_max(frame, plane) = frame_max
-      item%frame_median(frame, plane) = hist_median(pack(data, data_mask), frame_min, frame_max)
+      item%frame_median(frame, plane) = hist_quantile(pack(data, data_mask), frame_min, frame_max, 0.5)
 
       item%mean_spectrum(frame, plane) = mean_spec_val
       item%integrated_spectrum(frame, plane) = int_spec_val
@@ -5915,7 +5956,7 @@ contains
 
    end subroutine get_velocity_bounds
 
-   subroutine make_image_statistics(item, width, height, pixels, mask, outhist, tone, plane)
+   subroutine make_image_statistics(item, width, height, pixels, mask, outhist, tone, plane, moments)
       use, intrinsic :: iso_c_binding
       implicit none
 
@@ -5925,7 +5966,8 @@ contains
       logical(kind=c_bool), dimension(width, height), intent(in) :: mask
       integer, intent(out) :: outhist(:)
       type(image_tone_mapping), intent(inout) :: tone ! this needs to be *INOUT* (tone%flux!!!)
-      integer, value, optional :: plane
+      integer, value :: plane
+      logical, value, optional :: moments
 
       real, dimension(:), allocatable :: data
       integer, allocatable :: hist(:)
@@ -5938,7 +5980,7 @@ contains
       real u, v
       real black, white, sensitivity, ratio_sensitivity
 
-      if (.not. present(plane)) plane = 1
+      if (.not. present(moments)) moments = .false.
 
       tone%pmin = 0.0
       tone%pmax = 0.0
@@ -5974,10 +6016,16 @@ contains
 
       if (n .eq. 0) return
 
+      if(moments) then
+         ! pmin, pmax override: estimate the 0.1% and 99.9% quantiles, getting rid of outliers, and then make a histogram
+         pmin = hist_quantile(data, pmin, pmax, 0.001, 5)
+         pmax = hist_quantile(data, pmin, pmax, 0.999, 5)
+      end if
+
       ! make a histogram with a range given by [pmin, pmax]
       call make_histogram(hist, data, pmin, pmax)
 
-      pmedian = hist_median(data, pmin, pmax, 2) ! a two-pass median estimation
+      pmedian = hist_quantile(data, pmin, pmax, 0.5, 5) ! a multi-pass median estimation
       print *, 'plane:', plane, 'pmin =', pmin, 'pmax =', pmax, 'hist. median =', pmedian
 
       ! pmedian = median(data)
@@ -6010,10 +6058,17 @@ contains
       print *, 'plane:', plane, 'mad = ', mad, ', madP = ', madP, ', madN = ', madN
 
       ! ALMAWebQL v2 - style
-      u = 7.5
-      black = max(pmin, pmedian - u*madN)
-      white = min(pmax, pmedian + u*madP)
-      sensitivity = 1.0/(white - black)
+      if(moments) then
+         black = hist_quantile(data, pmin, pmax, 0.01, 5) ! 0.01 or 0.05
+         white = hist_quantile(data, pmin, pmax, 0.99, 5) ! 0.99 or 0.95
+         sensitivity = 10.0/(white - black)
+      else
+         u = 7.5
+         black = max(pmin, pmedian - u*madN)
+         white = min(pmax, pmedian + u*madP)
+         sensitivity = 1.0/(white - black)
+      end if
+
       ratio_sensitivity = sensitivity
 
       if (item%is_optical .and. .not. item%is_spectrum) then
@@ -6233,22 +6288,23 @@ contains
 
    end subroutine make_histogram
 
-   ! a recursive multi-pass histogram-based median
-   recursive function rec_hist_median(X, DMIN, DMAX, HIST, NPASS) result(med)
+   ! a recursive multi-pass histogram-based quantile estimation
+   recursive function rec_hist_quantile(X, DMIN, DMAX, Q, HIST, NPASS) result(quant)
       implicit none
 
       real, dimension(:), intent(in), target :: X
-      real, intent(in) :: DMIN, DMAX
-      integer, allocatable, intent(inout) :: hist(:)
+      real, intent(in) :: DMIN, DMAX, Q
+      integer, allocatable, intent(inout) :: HIST(:)
       integer :: NPASS
 
       integer :: i, N
 
       ! statistics
-      integer :: cumulative, previous_cumulative
-      real :: med, bin_start, bin_end, bin_width
+      integer :: cumulative, previous_cumulative, target
+      real :: quant, bin_start, bin_end, bin_width
 
       N = size(X)
+      target = nint(Q*real(N))
 
       call make_histogram(HIST, X, DMIN, DMAX)
 
@@ -6257,7 +6313,7 @@ contains
       cumulative = 0
 
       do i = 1, N
-         if (cumulative .ge. N/2) exit ! we've got the bin with the median
+         if (cumulative .ge. target) exit ! we've got the bin with the median
 
          previous_cumulative = cumulative
          cumulative = cumulative + HIST(i)
@@ -6265,7 +6321,7 @@ contains
 
       i = i - 1
 
-      bin_start = DMIN + (i - 1)*(DMAX - DMIN)/NBINS
+      bin_start = DMIN + real(i - 1)*(DMAX - DMIN)/NBINS
       bin_end = DMIN + i*(DMAX - DMIN)/NBINS
       bin_width = (DMAX - DMIN)/NBINS
 
@@ -6275,25 +6331,26 @@ contains
          !return
          !end if
 
-         med = bin_start + bin_width*(N/2 - previous_cumulative)/HIST(i)
+         quant = bin_start + bin_width*(real(target) - real(previous_cumulative))/real(HIST(i))
       else
-         med = rec_hist_median(X, bin_start, bin_end, HIST, NPASS - 1)
+         quant = rec_hist_quantile(X, bin_start, bin_end, Q, HIST, NPASS - 1)
       end if
 
-   end function rec_hist_median
+   end function rec_hist_quantile
 
-   ! histogram-based median estimation
-   function hist_median(X, DMIN, DMAX, PASSES) result(med)
+   ! histogram-based quantile estimation
+   function hist_quantile(X, DMIN, DMAX, Q, PASSES) result(quant)
+      use quantile_mod
       implicit none
 
       real, dimension(:), intent(in), target :: X
-      real, intent(in) :: DMIN, DMAX
+      real, intent(in) :: DMIN, DMAX, Q
       integer, intent(in), optional :: PASSES
       integer :: N
 
       integer, allocatable :: hist(:)
       integer :: PCOUNT
-      real :: med
+      real :: quant
 
       ! timing
       integer(8) :: start_t, finish_t, crate, cmax
@@ -6302,12 +6359,12 @@ contains
       N = size(X)
 
       if (N .lt. 1) then
-         med = ieee_value(0.0, ieee_quiet_nan)
+         quant = ieee_value(0.0, ieee_quiet_nan)
          return
       end if
 
       if (N .eq. 1) then
-         med = X(1)
+         quant = X(1)
          return
       end if
 
@@ -6320,20 +6377,20 @@ contains
       ! start the timer
       call system_clock(count=start_t, count_rate=crate, count_max=cmax)
 
-      med = rec_hist_median(X, DMIN, DMAX, hist, PCOUNT)
+      quant = rec_hist_quantile(X, DMIN, DMAX, Q, hist, PCOUNT)
 
-      ! check if the med value is finite, otherwise fall back to simple median
-      if (.not. ieee_is_finite(med)) then
-         med = median(X)
+      ! check if the quant value is finite, otherwise fall back to simple quantile
+      if (.not. ieee_is_finite(quant)) then
+         quant = quantile(nint(Q*N), X) ! was median(X) for Q=0.5
       end if
 
       ! end the timer
       call system_clock(finish_t)
       elapsed = real(finish_t - start_t)/real(crate)
 
-      ! print *, 'histogram elapsed time:', 1000*elapsed, ' [ms]', '; median:', med
+      ! print *, 'histogram elapsed time:', 1000*elapsed, ' [ms]', '; quantile:', quant
 
-   end function hist_median
+   end function hist_quantile
 
    ! --------------------------------------------------------------------
    ! REAL FUNCTION  median() :
@@ -7701,6 +7758,7 @@ contains
 
       ! output variables
       real(kind=c_float), allocatable, target :: pixels(:, :, :), view_pixels(:, :, :)
+      real(kind=c_double), allocatable, target :: pixels_I(:, :), pixels_Iv(:, :), pixels_Iv2(:, :)
       logical(kind=c_bool), allocatable, target :: mask(:, :), view_mask(:, :)
       real(kind=c_float), dimension(:), allocatable, target :: spectrum, reduced_spectrum, cluster_spectrum
 
@@ -7710,7 +7768,9 @@ contains
       real(c_float) :: cx, cy, r, r2
       real(c_float) :: spec
       real(kind=8) :: cdelt3
+      real(kind=c_double) :: freq, vel
 
+      real(kind=c_double), allocatable, target :: thread_I(:, :, :), thread_Iv(:, :, :), thread_Iv2(:, :, :)
       real(kind=c_float), allocatable, target :: thread_pixels(:, :, :, :)
       logical(kind=c_bool), allocatable, target :: thread_mask(:, :, :)
 
@@ -7725,6 +7785,11 @@ contains
       type(image_spectrum_request_t), target :: cluster_req
       type(c_ptr) :: pid
       integer(kind=c_int) :: rc, task_rc(4)
+
+      ! moment cluster
+      type(image_moment_request_t), target :: moment_req
+      type(c_ptr) :: moment_pid
+      integer(kind=c_int) :: moment_rc
 
       ! OpenMP thread-local variables
       real(c_float) :: thread_sumP, thread_sumN
@@ -7832,6 +7897,77 @@ contains
 
          thread_pixels = 0.0
          thread_mask = .false.
+
+         if (req%intensity .eq. velocity .or. req%intensity .eq. dispersion .or. req%intensity .eq. maximum) then
+            ! allocate thread-local buffers common for all higher moments
+            allocate (thread_I(dimx, dimy, max_threads))
+            allocate (pixels_I(dimx, dimy))
+
+            if (req%intensity .ne. maximum) then
+               pixels_I = 0.0
+               thread_I = 0.0
+            else
+               pixels_I = -1.0E30
+               thread_I = -1.0E30
+            end if
+
+            ! velocity / dispersion
+            if (req%intensity .eq. velocity .or. req%intensity .eq. dispersion) then
+               allocate (pixels_Iv(dimx, dimy))
+               allocate (thread_Iv(dimx, dimy, max_threads))
+
+               pixels_Iv = 0.0
+               thread_Iv = 0.0
+            end if
+
+            ! dispersion
+            if (req%intensity .eq. dispersion) then
+               allocate (pixels_Iv2(dimx, dimy))
+               allocate (thread_Iv2(dimx, dimy, max_threads))
+
+               pixels_Iv2 = 0.0
+               thread_Iv2 = 0.0
+            end if
+
+            moment_req%datasetid = c_loc(item%datasetid)
+            moment_req%len = size(item%datasetid)
+
+            ! inputs
+            moment_req%x1 = req%x1
+            moment_req%y1 = req%y1
+            moment_req%x2 = req%x2
+            moment_req%y2 = req%y2
+            moment_req%intensity = req%intensity
+            moment_req%frame_start = req%frame_start
+            moment_req%frame_end = req%frame_end
+            moment_req%ref_freq = req%ref_freq
+            moment_req%deltaV = req%deltaV
+            moment_req%rest = req%rest
+
+            ! outputs
+            moment_req%pixels_I = c_loc(pixels_I)
+
+            if (req%intensity .eq. velocity) then
+               moment_req%pixels_Iv = c_loc(pixels_Iv)
+            else if (req%intensity .eq. dispersion) then
+               moment_req%pixels_Iv = c_loc(pixels_Iv)
+               moment_req%pixels_Iv2 = c_loc(pixels_Iv2)
+            else
+               moment_req%pixels_Iv = c_null_ptr
+               moment_req%pixels_Iv2 = c_null_ptr
+            end if
+
+            moment_req%mask = c_loc(mask)
+            moment_req%dimx = dimx
+            moment_req%dimy = dimy
+
+            ! launch a thread
+            moment_pid = my_pthread_create(start_routine=c_funloc(fetch_realtime_image_moments),&
+            & arg=c_loc(moment_req), rc=moment_rc)
+            ! end of cluster
+         else
+            moment_pid = c_null_ptr
+         end if
       end if
 
       ! launch a cluster thread (check if the number of cluster nodes is .gt. 0)
@@ -7890,7 +8026,7 @@ contains
       thread_countN = 0
 
       !$omp PARALLEL DEFAULT(SHARED) SHARED(item, spectrum)&
-      !$omp& SHARED(thread_pixels, thread_mask) PRIVATE(tid, frame, k, spec)&
+      !$omp& SHARED(thread_pixels, thread_mask, thread_I, thread_Iv, thread_Iv2) PRIVATE(tid, frame, k, spec, freq, vel)&
       !$omp& NUM_THREADS(max_threads)
       !$omp DO
       do frame = first, last
@@ -7914,26 +8050,62 @@ contains
                &x1 - 1, x2 - 1, y1 - 1, y2 - 1, cx - 1, cy - 1, r2, average, cdelt3)
             end if
          else
-            do k = 1, max_planes
-               spec = 0.0
+            if (req%intensity .eq. mean .or. req%intensity .eq. integrated) then
+               do k = 1, max_planes
+                  spec = 0.0
 
-               if (req%beam .eq. square) then
-                  spec = viewport_image_spectrum_rect(c_loc(item%compressed(frame, k)%ptr),&
-                  &width, height, item%frame_min(frame, k), item%frame_max(frame, k),&
-                  &c_loc(thread_pixels(:, :, k, tid)), c_loc(thread_mask(:, :, tid)), dimx, &
-                  &x1 - 1, x2 - 1, y1 - 1, y2 - 1, x1 - req%x1, y1 - req%y1, average, cdelt3, req%median(k),&
-                  &thread_sumP, thread_countP, thread_sumN, thread_countN)
+                  if (req%beam .eq. square) then
+                     spec = viewport_image_spectrum_rect(c_loc(item%compressed(frame, k)%ptr),&
+                     &width, height, item%frame_min(frame, k), item%frame_max(frame, k),&
+                     &c_loc(thread_pixels(:, :, k, tid)), c_loc(thread_mask(:, :, tid)), dimx, &
+                     &x1 - 1, x2 - 1, y1 - 1, y2 - 1, x1 - req%x1, y1 - req%y1, average, cdelt3, req%median(k),&
+                     &thread_sumP, thread_countP, thread_sumN, thread_countN)
+                  end if
+
+                  if (req%beam .eq. circle) then
+                     spec = viewport_image_spectrum_circle(c_loc(item%compressed(frame, k)%ptr),&
+                     &width, height, item%frame_min(frame, k), item%frame_max(frame, k), c_loc(thread_pixels(:, :, k, tid)),&
+                     & c_loc(thread_mask(:, :, tid)), dimx, x1 - 1, x2 - 1, y1 - 1, y2 - 1,&
+                     & x1 - req%x1, y1 - req%y1, cx - 1, cy - 1, r2, average, cdelt3)
+                  end if
+
+                  if (k .eq. plane) spectrum(frame) = spec
+               end do
+            else
+               ! handle higher moments here
+               if (req%intensity .ne. maximum) then
+                  ! calculate the velocity for this frame
+                  call get_frame2freq_vel(item, frame, req%ref_freq, req%deltaV, req%rest, freq, vel)
+                  ! print *, "thread:", tid, "channel:", frame, "f [GHz]: ", freq, "v [km/s]:", vel
                end if
 
-               if (req%beam .eq. circle) then
-                  spec = viewport_image_spectrum_circle(c_loc(item%compressed(frame, k)%ptr),&
-                  &width, height, item%frame_min(frame, k), item%frame_max(frame, k), c_loc(thread_pixels(:, :, k, tid)),&
-                  & c_loc(thread_mask(:, :, tid)), dimx, x1 - 1, x2 - 1, y1 - 1, y2 - 1,&
-                  & x1 - req%x1, y1 - req%y1, cx - 1, cy - 1, r2, average, cdelt3)
+               ! handle both square and circle viewports by the same function
+               ! the circle is a special case of the square, the client side will trim the pixels outside the circle
+
+               ! the 1st moment
+               if (req%intensity .eq. velocity) then
+                  call viewport_moment_map_1_rect(c_loc(item%compressed(frame, 1)%ptr), width, height,&
+                  &item%frame_min(frame, 1), item%frame_max(frame, 1), c_loc(thread_I(:, :, tid)),&
+                  &c_loc(thread_Iv(:, :, tid)), c_loc(thread_mask(:, :, tid)), dimx, x1 - 1, x2 - 1, y1 - 1, y2 - 1,&
+                  & x1 - req%x1, y1 - req%y1, vel)
                end if
 
-               if (k .eq. plane) spectrum(frame) = spec
-            end do
+               ! the 2nd moment
+               if (req%intensity .eq. dispersion) then
+                  call viewport_moment_map_2_rect(c_loc(item%compressed(frame, 1)%ptr), width, height,&
+                  &item%frame_min(frame, 1), item%frame_max(frame, 1), c_loc(thread_I(:, :, tid)), c_loc(thread_Iv(:, :, tid)),&
+                  & c_loc(thread_Iv2(:, :, tid)),c_loc(thread_mask(:, :, tid)), dimx, x1 - 1, x2 - 1, y1 - 1, y2 - 1,&
+                  & x1 - req%x1, y1 - req%y1, vel)
+               end if
+
+               ! the 8th moment (maximum)
+               if (req%intensity .eq. maximum) then
+                  call viewport_moment_map_8_rect(c_loc(item%compressed(frame, 1)%ptr), width, height, &
+                  &item%frame_min(frame, 1), item%frame_max(frame, 1), &
+                  &c_loc(thread_I(:, :, tid)), c_loc(thread_mask(:, :, tid)),&
+                  & dimx, x1 - 1, x2 - 1, y1 - 1, y2 - 1, x1 - req%x1, y1 - req%y1)
+               end if
+            end if
          end if
 
       end do
@@ -7945,10 +8117,65 @@ contains
 
       ! reduce the pixels/mask locally
       if (req%image) then
-         do tid = 1, max_threads
-            pixels(:, :, :) = pixels(:, :, :) + thread_pixels(:, :, :, tid)
-            mask(:, :) = mask(:, :) .or. thread_mask(:, :, tid)
-         end do
+         if (req%intensity .eq. mean .or. req%intensity .eq. integrated) then
+            do tid = 1, max_threads
+               pixels(:, :, :) = pixels(:, :, :) + thread_pixels(:, :, :, tid)
+               mask(:, :) = mask(:, :) .or. thread_mask(:, :, tid)
+            end do
+         end if
+
+         ! join a thread
+         rc = my_pthread_join(moment_pid)
+
+         if (req%intensity .eq. velocity) then
+            do tid = 1, max_threads
+               pixels_I(:, :) = pixels_I(:, :) + thread_I(:, :, tid)
+               pixels_Iv(:, :) = pixels_Iv(:, :) + thread_Iv(:, :, tid)
+               mask(:, :) = mask(:, :) .or. thread_mask(:, :, tid)
+            end do
+
+            ! M1
+            pixels(:, :, 1) = real(pixels_Iv(:, :)/pixels_I(:, :), kind=c_float)
+
+            ! adjust the mask (account for division by zero and NaNs in the velocity map)
+            mask(:, :) = mask(:, :) .and. (pixels_I(:, :) .ne. 0.0) .and. ieee_is_finite(pixels(:, :, 1))
+
+            ! set pixels to zero where the mask is false
+            pixels(:, :, 1) = merge(pixels(:, :, 1), 0.0, mask(:, :))
+         end if
+
+         if (req%intensity .eq. dispersion) then
+            do tid = 1, max_threads
+               pixels_I(:, :) = pixels_I(:, :) + thread_I(:, :, tid)
+               pixels_Iv(:, :) = pixels_Iv(:, :) + thread_Iv(:, :, tid)
+               pixels_Iv2(:, :) = pixels_Iv2(:, :) + thread_Iv2(:, :, tid)
+               mask(:, :) = mask(:, :) .or. thread_mask(:, :, tid)
+            end do
+
+            ! M2
+            pixels(:, :, 1) = real(pixels_Iv2(:, :)/pixels_I(:, :) - (pixels_Iv(:, :)/pixels_I(:, :))**2, kind=c_float)
+
+            ! adjust the mask (account for division by zero and NaNs in the velocity map)
+            mask(:, :) = mask(:, :) .and. (pixels_I(:, :) .ne. 0.0) .and. ieee_is_finite(pixels(:, :, 1))&
+            & .and. (pixels(:, :, 1) .ge. 0.0)
+
+            ! set pixels to zero where the mask is false
+            pixels(:, :, 1) = merge(sqrt(pixels(:, :, 1)), 0.0, mask(:, :))
+         end if
+
+         if (req%intensity .eq. maximum) then
+            do tid = 1, max_threads
+               ! use a maximum operator
+               pixels_I(:, :) = max(pixels_I(:, :), thread_I(:, :, tid))
+               mask(:, :) = mask(:, :) .or. thread_mask(:, :, tid)
+            end do
+
+            ! M8
+            pixels(:, :, 1) = real(pixels_I(:, :), kind=c_float)
+
+            ! replace the no-data sentinel before resizing; Lanczos filtering would spread it into valid pixels
+            pixels(:, :, 1) = merge(pixels(:, :, 1), 0.0, mask(:, :))
+         end if
       end if
 
       ! combine the spectra from other cluster nodes (if any)
@@ -8032,6 +8259,14 @@ contains
             ! join a thread(s)
             do k = 1, max_planes
                rc = my_pthread_join(task_pid(k))
+
+               if (req%intensity .eq. dispersion) then
+                  ! count the number of negative view_pixels (should be zero for a physically meaningful dispersion map)
+                  if (any(view_pixels(:, :, k) .lt. 0.0)) then
+                     print *, "warning: detected negative view_pixels in the dispersion map, setting them to zero"
+                     view_pixels(:, :, k) = merge(view_pixels(:, :, k), 0.0, view_pixels(:, :, k) .ge. 0.0)
+                  end if
+               end if
             end do
 
             json = DownsizeJSONPolarization(item%hdr, item%naxes(1), item%naxes(2), view_pixels, view_mask, req%width, &
@@ -9866,6 +10101,237 @@ contains
       return
 
    end subroutine viewport_request
+
+   recursive subroutine moment_request(user) BIND(C, name='moment_request')
+      use omp_lib
+      use, intrinsic :: iso_c_binding
+      implicit none
+
+      type(C_PTR), intent(in), value :: user
+
+      type(dataset), pointer :: item
+      type(image_moment_request_f), pointer :: req
+
+      integer :: first, last, length
+      integer :: max_threads, frame, tid
+      integer(kind=8) :: npixels
+      integer(c_int) :: x1, x2, y1, y2, width, height
+      real(kind=c_double) :: freq, vel
+
+      real(kind=c_double), allocatable, target :: thread_I(:, :), thread_Iv(:, :), thread_Iv2(:, :)
+      logical(kind=c_bool), allocatable, target :: thread_mask(:, :)
+
+      integer :: dimx, dimy
+      integer(kind=c_size_t) :: written
+
+      ! output variables
+      real(kind=c_double), allocatable, target :: pixels_I(:), pixels_Iv(:), pixels_Iv2(:)
+      logical(kind=c_bool), allocatable, target :: mask(:)
+
+      if (.not. c_associated(user)) return
+      call c_f_pointer(user, req)
+
+      if (.not. c_associated(req%ptr)) then
+         call close_pipe(req%fd)
+         nullify (req) ! disassociate the FORTRAN pointer from the C memory region
+         call free(user) ! release C memory
+         return
+      else
+         call c_f_pointer(req%ptr, item)
+      end if
+
+      print *, 'moment_request for ', item%datasetid,&
+      &', x1:', req%x1, ', y1:', req%y1, ', x2:', req%x2, ', y2:', req%y2, ', intensity:', req%intensity,&
+      & ', frame_start:', req%frame_start, ', frame_end:', req%frame_end, ', ref_freq:', &
+      &req%ref_freq, ', deltaV:', req%deltaV, ', rest:', req%rest, ', fd:', req%fd
+
+      if (req%fd .eq. -1) then
+         nullify (item)
+         nullify (req) ! disassociate the FORTRAN pointer from the C memory region
+         call free(user) ! release C memory
+         return
+      end if
+
+      ! only applicable to FITS data cubes
+      if (.not. allocated(item%compressed)) then
+         call close_pipe(req%fd)
+         nullify (item)
+         nullify (req) ! disassociate the FORTRAN pointer from the C memory region
+         call free(user) ! release C memory
+         return
+      end if
+
+      ! get the range of the cube planes
+      call get_spectrum_range(item, req%frame_start, req%frame_end, req%ref_freq, first, last)
+
+      length = last - first + 1
+      print *, 'first:', first, 'last:', last, 'length:', length, 'depth:', item%naxes(3)
+
+      width = item%naxes(1)
+      height = item%naxes(2)
+
+      ! obtain viewport dimensions (even going beyond the dims of pixels&mask)
+      dimx = abs(req%x2 - req%x1) + 1
+      dimy = abs(req%y2 - req%y1) + 1
+      npixels = int(dimx, kind=8)*int(dimy, kind=8)
+
+      ! sanity checks
+      x1 = max(1, req%x1)
+      y1 = max(1, req%y1)
+      x2 = min(width, req%x2)
+      y2 = min(height, req%y2)
+
+      ! get #physical cores (ignore HT)
+      max_threads = get_max_threads()
+
+      allocate (mask(npixels))
+      mask = .false.
+
+      ! common to all higher moments
+      allocate (pixels_I(npixels))
+
+      ! allocate thread-local buffers common for all higher moments
+      allocate (thread_I(npixels, max_threads))
+      allocate (thread_mask(npixels, max_threads))
+
+      if (req%intensity .ne. maximum) then
+         pixels_I = 0.0
+         thread_I = 0.0
+      else
+         pixels_I = -1.0E30
+         thread_I = -1.0E30
+      end if
+
+      thread_mask = .false.
+
+      ! velocity / dispersion
+      if (req%intensity .eq. velocity .or. req%intensity .eq. dispersion) then
+         allocate (pixels_Iv(npixels))
+         allocate (thread_Iv(npixels, max_threads))
+
+         pixels_Iv = 0.0
+         thread_Iv = 0.0
+      end if
+
+      ! dispersion
+      if (req%intensity .eq. dispersion) then
+         allocate (pixels_Iv2(npixels))
+         allocate (thread_Iv2(npixels, max_threads))
+
+         pixels_Iv2 = 0.0
+         thread_Iv2 = 0.0
+      end if
+
+      !$omp PARALLEL DEFAULT(SHARED) SHARED(item, req)&
+      !$omp& SHARED(thread_I, thread_Iv, thread_Iv2, thread_mask)&
+      !$omp& PRIVATE(tid, frame, freq, vel)&
+      !$omp& NUM_THREADS(max_threads)
+      !$omp DO
+      do frame = first, last
+         ! skip frames for which there is no data on this node
+         if (.not. associated(item%compressed(frame, 1)%ptr)) cycle
+
+         ! get a current OpenMP thread (starting from 0 as in C)
+         tid = 1 + OMP_GET_THREAD_NUM()
+
+         if (req%intensity .ne. maximum) then
+            ! calculate the velocity for this frame
+            call get_frame2freq_vel(item, frame, req%ref_freq, req%deltaV, req%rest, freq, vel)
+            ! print *, "thread:", tid, "channel:", frame, "f [GHz]: ", freq, "v [km/s]:", vel
+         end if
+
+         ! the 1st moment
+         if (req%intensity .eq. velocity) then
+            call viewport_moment_map_1_rect(c_loc(item%compressed(frame, 1)%ptr), width, height, item%frame_min(frame, 1), &
+            & item%frame_max(frame, 1), c_loc(thread_I(:, tid)), c_loc(thread_Iv(:, tid)), c_loc(thread_mask(:, tid)), dimx, &
+            & x1 - 1, x2 - 1, y1 - 1, y2 - 1, x1 - req%x1, y1 - req%y1, vel)
+         end if
+
+         ! the 2nd moment
+         if (req%intensity .eq. dispersion) then
+            call viewport_moment_map_2_rect(c_loc(item%compressed(frame, 1)%ptr), width, height, item%frame_min(frame, 1), &
+            & item%frame_max(frame, 1), c_loc(thread_I(:, tid)), c_loc(thread_Iv(:, tid)), c_loc(thread_Iv2(:, tid)),&
+            & c_loc(thread_mask(:, tid)), dimx, x1 - 1, x2 - 1, y1 - 1, y2 - 1, x1 - req%x1, y1 - req%y1, vel)
+         end if
+
+         ! the 8th moment (maximum)
+         if (req%intensity .eq. maximum) then
+            call viewport_moment_map_8_rect(c_loc(item%compressed(frame, 1)%ptr), width, height, item%frame_min(frame, 1), &
+            & item%frame_max(frame, 1), c_loc(thread_I(:, tid)), c_loc(thread_mask(:, tid)),&
+            & dimx, x1 - 1, x2 - 1, y1 - 1, y2 - 1, x1 - req%x1, y1 - req%y1)
+         end if
+      end do
+      !$omp END DO
+      !$omp END PARALLEL
+
+      ! reduce the thread-local buffers
+      ! interleave transmitting data via a network with array reductions
+      if (req%intensity .eq. velocity) then
+         do tid = 1, max_threads
+            pixels_I(:) = pixels_I(:) + thread_I(:, tid)
+         end do
+
+         ! send pixels_I
+         written = chunked_write(req%fd, c_loc(pixels_I), sizeof(pixels_I))
+
+         do tid = 1, max_threads
+            pixels_Iv(:) = pixels_Iv(:) + thread_Iv(:, tid)
+         end do
+
+         ! send pixels_Iv
+         written = chunked_write(req%fd, c_loc(pixels_Iv), sizeof(pixels_Iv))
+      end if
+
+      ! the 2nd moment (dispersion) --> the current implementation is not numerically stable, but it is fast and works for most cases
+      if (req%intensity .eq. dispersion) then
+         do tid = 1, max_threads
+            pixels_I(:) = pixels_I(:) + thread_I(:, tid)
+         end do
+
+         ! send pixels_I
+         written = chunked_write(req%fd, c_loc(pixels_I), sizeof(pixels_I))
+
+         do tid = 1, max_threads
+            pixels_Iv(:) = pixels_Iv(:) + thread_Iv(:, tid)
+         end do
+
+         ! send pixels_Iv
+         written = chunked_write(req%fd, c_loc(pixels_Iv), sizeof(pixels_Iv))
+
+         do tid = 1, max_threads
+            pixels_Iv2(:) = pixels_Iv2(:) + thread_Iv2(:, tid)
+         end do
+
+         ! send pixels_Iv2
+         written = chunked_write(req%fd, c_loc(pixels_Iv2), sizeof(pixels_Iv2))
+      end if
+
+      if (req%intensity .eq. maximum) then
+         do tid = 1, max_threads
+            ! use a maximum operator
+            pixels_I(:) = max(pixels_I(:), thread_I(:, tid))
+         end do
+
+         ! send pixels_I
+         written = chunked_write(req%fd, c_loc(pixels_I), sizeof(pixels_I))
+      end if
+
+      ! reduce the common mask
+      do tid = 1, max_threads
+         mask(:) = mask(:) .or. thread_mask(:, tid)
+      end do
+
+      ! send mask
+      written = chunked_write(req%fd, c_loc(mask), sizeof(mask))
+
+      ! close the connection, release pointers
+      call close_pipe(req%fd)
+      nullify (item)
+      nullify (req) ! disassociate the FORTRAN pointer from the C memory region
+      call free(user) ! release C memory
+      return
+
+   end subroutine moment_request
 
    recursive subroutine cluster_pv_request(user) BIND(C, name='cluster_pv_request')
       use omp_lib
@@ -12235,7 +12701,7 @@ contains
 
       dimx = abs(req%x2 - req%x1) + 1
       dimy = abs(req%y2 - req%y1) + 1
-      npixels = dimx*dimy
+      npixels = int(dimx, kind=8)*int(dimy, kind=8)
 
       ! allocate and zero-out the spectrum
       allocate (spectrum(first:last, max_planes))
@@ -12448,7 +12914,7 @@ contains
       ! use OpenMP to parallelise the loop
       !$omp parallel do default(shared) private(k)
       do k = 1, max_planes
-         call make_image_statistics(item, img_width, img_height, view_pixels(:, :, k), view_mask, hist(:, k), tone(k))
+         call make_image_statistics(item, img_width, img_height, view_pixels(:, :, k), view_mask, hist(:, k), tone(k), k)
       end do
       !$omp end parallel do
 
@@ -12537,7 +13003,8 @@ contains
       type(image_spectrum_request_f), pointer :: req
 
       ! output variables
-      real(kind=c_float), allocatable, target :: pixels(:), pixels_I(:), pixels_Iv(:), pixels_Iv2(:), view_pixels(:, :)
+      real(kind=c_float), allocatable, target :: pixels(:), view_pixels(:, :)
+      real(kind=c_double), allocatable, target :: pixels_I(:), pixels_Iv(:), pixels_Iv2(:)
       logical(kind=c_bool), allocatable, target :: mask(:), view_mask(:, :)
 
       integer :: first, last, length, threshold
@@ -12546,7 +13013,7 @@ contains
       integer(c_int) :: width, height
       real(kind=c_double) :: freq, vel
 
-      real(kind=c_float), allocatable, target :: thread_I(:, :), thread_Iv(:, :), thread_Iv2(:, :)
+      real(kind=c_double), allocatable, target :: thread_I(:, :), thread_Iv(:, :), thread_Iv2(:, :)
       logical(kind=c_bool), allocatable, target :: thread_mask(:, :)
 
       integer :: dimx, dimy, i, j, k
@@ -12566,6 +13033,11 @@ contains
       ! image tone mapping
       type(image_tone_mapping), target :: tone
       character(len=:), allocatable :: flux
+
+      ! cluster
+      type(image_moment_request_t), target :: cluster_req
+      type(c_ptr) :: cluster_pid
+      integer(kind=c_int) :: cluster_rc
 
       if (.not. c_associated(user)) return
       call c_f_pointer(user, req)
@@ -12604,26 +13076,30 @@ contains
 
       dimx = abs(req%x2 - req%x1) + 1
       dimy = abs(req%y2 - req%y1) + 1
-      npixels = dimx*dimy
+      npixels = int(dimx, kind=8)*int(dimy, kind=8)
 
       ! get #physical cores (ignore HT)
       max_threads = get_max_threads()
 
       ! we need the viewport too
       allocate (pixels(npixels))
-      allocate (pixels_I(npixels))
       allocate (mask(npixels))
+
       pixels = 0.0
-      pixels_I = 0.0
       mask = .false.
+
+      ! common to all higher moments
+      allocate (pixels_I(npixels))
 
       ! allocate thread-local buffers common for all higher moments
       allocate (thread_I(npixels, max_threads))
       allocate (thread_mask(npixels, max_threads))
 
       if (req%intensity .ne. maximum) then
+         pixels_I = 0.0
          thread_I = 0.0
       else
+         pixels_I = -1.0E30
          thread_I = -1.0E30
       end if
 
@@ -12647,6 +13123,42 @@ contains
          thread_Iv2 = 0.0
       end if
 
+      cluster_req%datasetid = c_loc(item%datasetid)
+      cluster_req%len = size(item%datasetid)
+
+      ! inputs
+      cluster_req%x1 = req%x1
+      cluster_req%y1 = req%y1
+      cluster_req%x2 = req%x2
+      cluster_req%y2 = req%y2
+      cluster_req%intensity = req%intensity
+      cluster_req%frame_start = req%frame_start
+      cluster_req%frame_end = req%frame_end
+      cluster_req%ref_freq = req%ref_freq
+      cluster_req%deltaV = req%deltaV
+      cluster_req%rest = req%rest
+
+      ! outputs
+      cluster_req%pixels_I = c_loc(pixels_I)
+
+      if (req%intensity .eq. velocity) then
+         cluster_req%pixels_Iv = c_loc(pixels_Iv)
+      else if (req%intensity .eq. dispersion) then
+         cluster_req%pixels_Iv = c_loc(pixels_Iv)
+         cluster_req%pixels_Iv2 = c_loc(pixels_Iv2)
+      else
+         cluster_req%pixels_Iv = c_null_ptr
+         cluster_req%pixels_Iv2 = c_null_ptr
+      end if
+
+      cluster_req%mask = c_loc(mask)
+      cluster_req%dimx = dimx
+      cluster_req%dimy = dimy
+
+      ! launch a thread
+      cluster_pid = my_pthread_create(start_routine=c_funloc(fetch_realtime_image_moments), arg=c_loc(cluster_req), rc=cluster_rc)
+      ! end of cluster
+
       !$omp PARALLEL DEFAULT(SHARED) SHARED(item, req)&
       !$omp& SHARED(thread_I, thread_Iv, thread_Iv2, thread_mask)&
       !$omp& PRIVATE(tid, frame, freq, vel)&
@@ -12659,9 +13171,11 @@ contains
          ! get a current OpenMP thread (starting from 0 as in C)
          tid = 1 + OMP_GET_THREAD_NUM()
 
-         ! calculate the velocity for this frame
-         call get_frame2freq_vel(item, frame, req%ref_freq, req%deltaV, req%rest, freq, vel)
-         ! print *, "thread:", tid, "channel:", frame, "f [GHz]: ", freq, "v [km/s]:", vel
+         if (req%intensity .ne. maximum) then
+            ! calculate the velocity for this frame
+            call get_frame2freq_vel(item, frame, req%ref_freq, req%deltaV, req%rest, freq, vel)
+            ! print *, "thread:", tid, "channel:", frame, "f [GHz]: ", freq, "v [km/s]:", vel
+         end if
 
          ! the 1st moment
          if (req%intensity .eq. velocity) then
@@ -12687,6 +13201,9 @@ contains
       !$omp END DO
       !$omp END PARALLEL
 
+      ! join a thread
+      rc = my_pthread_join(cluster_pid)
+
       ! reduce the thread-local buffers
       if (req%intensity .eq. velocity) then
          do tid = 1, max_threads
@@ -12696,7 +13213,7 @@ contains
          end do
 
          ! M1
-         pixels(:) = pixels_Iv(:)/pixels_I(:)
+         pixels(:) = real(pixels_Iv(:)/pixels_I(:), kind=c_float)
 
          ! adjust the mask (account for division by zero and NaNs in the velocity map)
          mask(:) = mask(:) .and. (pixels_I(:) .ne. 0.0) .and. ieee_is_finite(pixels(:))
@@ -12705,6 +13222,7 @@ contains
          pixels(:) = merge(pixels(:), 0.0, mask(:))
       end if
 
+      ! the 2nd moment (dispersion) --> the current implementation is not numerically stable, but it is fast and works for most cases
       if (req%intensity .eq. dispersion) then
          do tid = 1, max_threads
             pixels_I(:) = pixels_I(:) + thread_I(:, tid)
@@ -12714,13 +13232,13 @@ contains
          end do
 
          ! M2
-         pixels(:) = pixels_Iv2(:)/pixels_I(:) - (pixels_Iv(:)/pixels_I(:))**2
+         pixels(:) = real(pixels_Iv2(:)/pixels_I(:) - (pixels_Iv(:)/pixels_I(:))**2, kind=c_float)
 
          ! adjust the mask (account for division by zero and NaNs in the velocity map)
-         mask(:) = mask(:) .and. (pixels_I(:) .ne. 0.0) .and. ieee_is_finite(pixels(:))
+         mask(:) = mask(:) .and. (pixels_I(:) .ne. 0.0) .and. ieee_is_finite(pixels(:)) .and. (pixels(:) .ge. 0.0)
 
          ! set pixels to zero where the mask is false
-         pixels(:) = merge(pixels(:), 0.0, mask(:))
+         pixels(:) = merge(sqrt(pixels(:)), 0.0, mask(:))
       end if
 
       if (req%intensity .eq. maximum) then
@@ -12731,7 +13249,10 @@ contains
          end do
 
          ! M8
-         pixels(:) = pixels_I(:)
+         pixels(:) = real(pixels_I(:), kind=c_float)
+
+         ! replace the no-data sentinel before resizing; Lanczos filtering would spread it into valid pixels
+         pixels(:) = merge(pixels(:), 0.0, mask(:))
       end if
 
       ! get the inner image bounding box (excluding NaNs)
@@ -12779,10 +13300,18 @@ contains
          view_mask = reshape(mask, item%naxes(1:2))
       end if
 
+      if (req%intensity .eq. dispersion) then
+         ! count the number of negative view_pixels (should be zero for a physically meaningful dispersion map)
+         if (any(view_pixels(:, :) .lt. 0.0)) then
+            print *, "warning: detected negative view_pixels in the dispersion map, setting them to zero"
+            view_pixels(:, :) = merge(view_pixels(:, :), 0.0, view_pixels(:, :) .ge. 0.0)
+         end if
+      end if
+
       tone%flux = c_null_char ! a C-style null-terminated string
 
-      ! force a logistic tone mapping for some moment maps, tone%flux needs to be written character by character as it is a fixed-size C string, terminated by a null character
-      if (req%intensity .eq. dispersion .or. req%intensity .eq. velocity) then
+      ! force a logistic --> z-score tone mapping for some moment maps, tone%flux needs to be written character by character as it is a fixed-size C string, terminated by a null character
+      if (req%intensity .eq. velocity) then
          flux = 'logistic'
 
          do i = 1, min(len_trim(flux), size(tone%flux) - 1)
@@ -12790,7 +13319,19 @@ contains
          end do
       end if
 
-      call make_image_statistics(item, img_width, img_height, view_pixels(:, :), view_mask, hist(:), tone)
+      if (req%intensity .eq. dispersion) then
+         flux = 'ratio'
+
+         do i = 1, min(len_trim(flux), size(tone%flux) - 1)
+            tone%flux(i) = flux(i:i)
+         end do
+      end if
+
+      if (req%intensity .eq. velocity) then
+         call make_image_statistics(item, img_width, img_height, view_pixels(:, :), view_mask, hist(:), tone, 1, .true.)
+      else
+         call make_image_statistics(item, img_width, img_height, view_pixels(:, :), view_mask, hist(:), tone, 1)
+      end if
 
       if (req%fd .ne. -1) then
 

@@ -166,6 +166,7 @@ extern void *video_request(void *req);
 extern void *polarisation_request(void *req);
 extern void *download_request(void *req);   // a FORTRAN subroutine
 extern void *viewport_request(void *req);   // a FORTRAN subroutine
+extern void *moment_request(void *req);     // a FORTRAN subroutine
 extern void *cluster_pv_request(void *req); // a FORTRAN subroutine
 void download_response(int fd, const char *filename);
 void fetch_channel_range(char *root, char *datasetid, int len, int *start, int *end, int *no_planes, int stride, int *status, float *frame_min, float *frame_max, float *frame_median, float *mean_spectrum, float *integrated_spectrum);
@@ -175,6 +176,7 @@ void *fetch_polarisation(void *ptr);
 void *fetch_global_statistics(void *ptr);
 void *fetch_image(void *ptr);
 void *fetch_realtime_image_spectrum(void *ptr);
+void *fetch_realtime_image_moments(void *ptr);
 void *fetch_pv_diagram(void *ptr);
 int submit_progress(char *root, char *datasetid, int len, int progress);
 extern void update_timestamp(void *ptr);
@@ -3463,6 +3465,186 @@ static enum MHD_Result on_http_connection(void *cls,
         return ret;
     }
 
+    if (strstr(url, "/moment/") != NULL)
+    {
+        int x1, y1, x2, y2;
+        double frame_start, frame_end, ref_freq, deltaV;
+        bool rest;
+        enum intensity_mode intensity;
+
+        int status;
+        int pipefd[2];
+        pthread_t tid;
+
+        char *datasetId = strrchr(url, '/');
+
+        if (datasetId != NULL)
+            datasetId++; // skip the slash character
+
+        if (datasetId == NULL)
+            return http_bad_request(connection);
+
+        char *x1str = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "x1");
+
+        if (x1str == NULL)
+            return http_bad_request(connection);
+        else
+            x1 = atoi(x1str);
+
+        char *y1str = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "y1");
+
+        if (y1str == NULL)
+            return http_bad_request(connection);
+        else
+            y1 = atoi(y1str);
+
+        char *x2str = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "x2");
+
+        if (x2str == NULL)
+            return http_bad_request(connection);
+        else
+            x2 = atoi(x2str);
+
+        char *y2str = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "y2");
+
+        if (y2str == NULL)
+            return http_bad_request(connection);
+        else
+            y2 = atoi(y2str);
+
+        char *frame_start_str = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "frame_start");
+
+        if (frame_start_str == NULL)
+            return http_bad_request(connection);
+        else
+            frame_start = atof(frame_start_str);
+
+        char *frame_end_str = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "frame_end");
+
+        if (frame_end_str == NULL)
+            return http_bad_request(connection);
+        else
+            frame_end = atof(frame_end_str);
+
+        char *ref_freq_str = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "ref_freq");
+
+        if (ref_freq_str == NULL)
+            return http_bad_request(connection);
+        else
+            ref_freq = atof(ref_freq_str);
+
+        char *deltaV_str = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "deltaV");
+
+        if (deltaV_str == NULL)
+            return http_bad_request(connection);
+        else
+            deltaV = atof(deltaV_str);
+
+        char *rest_str = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "rest");
+
+        if (rest_str == NULL)
+            return http_bad_request(connection);
+        else
+            rest = strcmp(rest_str, "true") == 0 ? true : false;
+
+        char *intensity_str = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "intensity");
+
+        if (intensity_str == NULL)
+            return http_bad_request(connection);
+        else
+        {
+            // only three intensity modes are supported for moment maps: velocity, dispersion and maximum
+            // else return a bad request
+            if (strcmp(intensity_str, "velocity") == 0)
+                intensity = velocity;
+            else if (strcmp(intensity_str, "dispersion") == 0)
+                intensity = dispersion;
+            else if (strcmp(intensity_str, "maximum") == 0)
+                intensity = maximum;
+            else
+                return http_bad_request(connection);
+        }
+
+        // do we have a dataset?
+        void *item = get_dataset(datasetId);
+
+        if (item == NULL)
+            return http_not_found(connection);
+
+        if (get_error_status(item))
+            return http_internal_server_error(connection);
+
+        if (!get_image_status(item))
+            return http_internal_server_error(connection);
+
+        // open a pipe
+        status = pipe(pipefd);
+
+        if (0 != status)
+            return http_internal_server_error(connection);
+
+        // create a response from a pipe by passing the read end of the pipe
+        struct MHD_Response *response = MHD_create_response_from_pipe(pipefd[0]);
+
+        if (NULL == response)
+        {
+            close(pipefd[1]);
+            return http_internal_server_error(connection);
+        }
+
+        // add headers
+        MHD_add_response_header(response, "Cache-Control", "no-cache");
+        MHD_add_response_header(response, "Cache-Control", "no-store");
+        MHD_add_response_header(response, "Pragma", "no-cache");
+        MHD_add_response_header(response, "Content-Type", "application/octet-stream");
+
+        // queue the response
+        enum MHD_Result ret = MHD_queue_response(connection, MHD_HTTP_OK, response);
+        MHD_destroy_response(response);
+
+        // the code below should be run in a separate thread
+        // otherwise libmicrohttpd will not have a chance to read from the pipe
+
+        // pass the write end of the pipe to Fortran
+        // the binary response data will be generated in Fortran
+        // printf("[C] calling viewport_request with the pipe file descriptor %d\n", pipefd[1]);
+
+        // got all the data, prepare a request structure and pass it to FORTRAN
+        struct image_moment_request *req = (struct image_moment_request *)malloc(sizeof(struct image_moment_request));
+
+        if (req != NULL)
+        {
+            req->x1 = x1;
+            req->y1 = y1;
+            req->x2 = x2;
+            req->y2 = y2;
+            req->intensity = intensity;
+            req->frame_start = frame_start;
+            req->frame_end = frame_end;
+            req->ref_freq = ref_freq;
+            req->deltaV = deltaV;
+            req->rest = rest;
+
+            req->fd = pipefd[1];
+            req->ptr = item;
+
+            // create and detach the FORTRAN thread
+            int stat = pthread_create(&tid, NULL, &moment_request, req);
+
+            if (stat == 0)
+                pthread_detach(tid);
+            else
+            {
+                close(pipefd[1]);
+                free(req);
+            }
+        }
+        else
+            close(pipefd[1]);
+
+        return ret;
+    }
+
     if (strstr(url, "/pv/") != NULL)
     {
         int x1, y1, x2, y2, first, last, npoints;
@@ -5038,6 +5220,22 @@ static enum MHD_Result execute_alma(struct MHD_Connection *connection, char **va
 #endif
         g_string_append(html, "</script>\n");
 
+        g_string_append(html, "<script id=\"z-score-shader\" type=\"x-shader/x-vertex\">\n");
+#ifdef SHARE
+        include_file(html, SHARE "/htdocs/fitswebql/z-score-shader.frag");
+#else
+        include_file(html, "htdocs/fitswebql/z-score-shader.frag");
+#endif
+        g_string_append(html, "</script>\n");
+
+        g_string_append(html, "<script id=\"z-score-composite-shader\" type=\"x-shader/x-vertex\">\n");
+#ifdef SHARE
+        include_file(html, SHARE "/htdocs/fitswebql/z-score-composite-shader.frag");
+#else
+        include_file(html, "htdocs/fitswebql/z-score-composite-shader.frag");
+#endif
+        g_string_append(html, "</script>\n");
+
         g_string_append(html, "<script id=\"logistic-shader\" type=\"x-shader/x-vertex\">\n");
 #ifdef SHARE
         include_file(html, SHARE "/htdocs/fitswebql/logistic-shader.frag");
@@ -5167,6 +5365,14 @@ static enum MHD_Result execute_alma(struct MHD_Connection *connection, char **va
 #endif
         g_string_append(html, "</script>\n");
 
+        g_string_append(html, "<script id=\"wolfram-shader\" type=\"x-shader/x-vertex\">\n");
+#ifdef SHARE
+        include_file(html, SHARE "/htdocs/fitswebql/wolfram-shader.frag");
+#else
+        include_file(html, "htdocs/fitswebql/wolfram-shader.frag");
+#endif
+        g_string_append(html, "</script>\n");
+
         g_string_append(html, "<script id=\"rainbow-shader\" type=\"x-shader/x-vertex\">\n");
 #ifdef SHARE
         include_file(html, SHARE "/htdocs/fitswebql/rainbow-shader.frag");
@@ -5279,8 +5485,8 @@ static enum MHD_Result execute_alma(struct MHD_Connection *connection, char **va
     // Three.js import script (used by the 3D viewer)
     g_string_append(
         html, "<script type=\"module\">\n"
-              "  import * as THREE from 'https://esm.sh/three@0.184.0';\n"
-              "  import { OrbitControls } from 'https://esm.sh/three@0.184.0/examples/jsm/controls/OrbitControls.js';\n"
+              "  import * as THREE from 'https://esm.sh/three@0.187.0';\n"
+              "  import { OrbitControls } from 'https://esm.sh/three@0.187.0/examples/jsm/controls/OrbitControls.js';\n"
               "  window.THREE = THREE;\n"
               "  window.OrbitControls = OrbitControls;\n"
               "</script>\n");
@@ -8175,7 +8381,7 @@ void *fetch_global_statistics(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[2 * req->len];
+    char datasetid[3 * req->len];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -8360,7 +8566,7 @@ void *fetch_video_frame(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[2 * req->len];
+    char datasetid[3 * req->len];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -8370,9 +8576,9 @@ void *fetch_video_frame(void *ptr)
         g_string_append_printf(url, "%" PRIu16 "/video/%.*s", options.http_port, (int)len, datasetid);
         g_string_append_printf(url, "?frame=%d&plane=%d&fill=%d&keyframe=%d&width=%d&height=%d&downsize=%d", req->frame, req->plane, req->fill, req->keyframe, req->width, req->height, req->downsize);
         g_string_append_printf(url, "&mask=%d", (req->mask != NULL ? 1 : 0));
-        g_string_append_printf(url, "&flux=%s&dmin=%f&dmax=%f&dmedian=%f", req->flux, req->dmin, req->dmax, req->dmedian);
-        g_string_append_printf(url, "&sensitivity=%f&slope=%f", req->sensitivity, req->slope);
-        g_string_append_printf(url, "&white=%f&black=%f", req->white, req->black);
+        g_string_append_printf(url, "&flux=%s&dmin=%.17f&dmax=%.17f&dmedian=%.17f", req->flux, req->dmin, req->dmax, req->dmedian);
+        g_string_append_printf(url, "&sensitivity=%.17f&slope=%.17f", req->sensitivity, req->slope);
+        g_string_append_printf(url, "&white=%.17f&black=%.17f", req->white, req->black);
         // printf("[C] URL: '%s'\n", url->str);
 
         // set the individual URL
@@ -8515,7 +8721,7 @@ void *fetch_polarisation(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[2 * req->len];
+    char datasetid[3 * req->len];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -8664,7 +8870,7 @@ void *fetch_inner_dimensions(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[2 * req->len];
+    char datasetid[3 * req->len];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -8810,7 +9016,7 @@ void *fetch_pv_diagram(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[2 * req->len];
+    char datasetid[3 * req->len];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -8954,14 +9160,14 @@ void *fetch_realtime_image_spectrum(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[2 * req->len];
+    char datasetid[3 * req->len];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
     {
         GString *url = g_string_new("http://");
         g_string_append_printf(url, "%s:", (char *)iterator->data);
-        g_string_append_printf(url, "%" PRIu16 "/viewport/%.*s?x1=%d&y1=%d&x2=%d&y2=%d&plane=%d&frame_start=%f&frame_end=%f&ref_freq=%f&median[0]=%.*g&median[1]=%.*g&median[2]=%.*g&median[3]=%.*g", options.http_port, (int)len, datasetid, req->x1, req->y1, req->x2, req->y2, req->plane, req->frame_start, req->frame_end, req->ref_freq, 12, req->median[0], 12, req->median[1], 12, req->median[2], 12, req->median[3]);
+        g_string_append_printf(url, "%" PRIu16 "/viewport/%.*s?x1=%d&y1=%d&x2=%d&y2=%d&plane=%d&frame_start=%.17f&frame_end=%.17f&ref_freq=%.17f&median[0]=%.*g&median[1]=%.*g&median[2]=%.*g&median[3]=%.*g", options.http_port, (int)len, datasetid, req->x1, req->y1, req->x2, req->y2, req->plane, req->frame_start, req->frame_end, req->ref_freq, 12, req->median[0], 12, req->median[1], 12, req->median[2], 12, req->median[3]);
         g_string_append_printf(url, "&image=%s", req->image ? "true" : "false");                            // image
         g_string_append_printf(url, "&beam=%s", req->beam == circle ? "circle" : "square");                 // beam
         g_string_append_printf(url, "&intensity=%s", req->intensity == integrated ? "integrated" : "mean"); // intensity
@@ -9024,8 +9230,8 @@ void *fetch_realtime_image_spectrum(void *ptr)
             {
                 // printf("[C] fetch_realtime_image_spectrum received %zu bytes.\n", chunks[idx].size);
 
-                size_t spectrum_size = req->length * sizeof(float);
-                size_t plane_size = req->dimx * req->dimy;
+                size_t spectrum_size = (size_t)req->length * sizeof(float);
+                size_t plane_size = (size_t)req->dimx * (size_t)req->dimy;
                 size_t pixels_size = plane_size * req->no_planes * sizeof(float);
                 size_t mask_size = plane_size * sizeof(uint8);
 
@@ -9107,6 +9313,232 @@ void *fetch_realtime_image_spectrum(void *ptr)
     pthread_exit(NULL);
 }
 
+void *fetch_realtime_image_moments(void *ptr)
+{
+    if (ptr == NULL)
+        pthread_exit(NULL);
+
+    struct http_image_moment_request *req = (struct http_image_moment_request *)ptr;
+    printf("[C] calling fetch_realtime_image_moments across the cluster for '%.*s'\n", req->len, req->datasetid);
+
+    const char *intensity;
+    switch (req->intensity)
+    {
+    case velocity:
+        intensity = "velocity";
+        break;
+    case dispersion:
+        intensity = "dispersion";
+        break;
+    case maximum:
+        intensity = "maximum";
+        break;
+    default:
+        fprintf(stderr, "[C] invalid intensity mode in fetch_realtime_image_moments\n");
+        pthread_exit(NULL);
+    }
+
+    int i;
+    GSList *iterator = NULL;
+
+    g_mutex_lock(&cluster_mtx);
+
+    int handle_count = g_slist_length(cluster);
+
+    if (handle_count == 0)
+    {
+        printf("[C] aborting fetch_realtime_image_moments (no cluster nodes found)\n");
+
+        g_mutex_unlock(&cluster_mtx);
+        pthread_exit(NULL);
+    };
+
+    CURL *handles[handle_count];
+    struct MemoryStruct chunks[handle_count];
+    CURLM *multi_handle;
+
+    int still_running = 1; /* keep number of running handles */
+
+    CURLMsg *msg;  /* for picking up messages with the transfer status */
+    int msgs_left; /* how many messages are left */
+
+    /* Allocate one CURL handle per transfer */
+    for (i = 0; i < handle_count; i++)
+    {
+        handles[i] = curl_easy_init();
+
+        chunks[i].memory = malloc(1);
+        chunks[i].size = 0;
+        chunks[i].memory[0] = 0;
+    }
+
+    /* init a multi stack */
+    multi_handle = curl_multi_init();
+
+    // html-encode the datasetid
+    char datasetid[3 * req->len];
+    size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
+
+    for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
+    {
+        GString *url = g_string_new("http://");
+        g_string_append_printf(url, "%s:", (char *)iterator->data);
+        g_string_append_printf(url, "%" PRIu16 "/moment/%.*s?x1=%d&y1=%d&x2=%d&y2=%d&frame_start=%.17f&frame_end=%.17f&ref_freq=%.17f&deltaV=%.17f&rest=%s&intensity=%s", options.http_port, (int)len, datasetid, req->x1, req->y1, req->x2, req->y2, req->frame_start, req->frame_end, req->ref_freq, req->deltaV, req->rest ? "true" : "false", intensity);
+        // printf("[C] URL: '%s'\n", url->str);
+
+        // set the individual URL
+        curl_easy_setopt(handles[i], CURLOPT_URL, url->str);
+
+        /* send all data to this function  */
+        curl_easy_setopt(handles[i], CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
+
+        /* we pass our 'chunk' struct to the callback function */
+        curl_easy_setopt(handles[i], CURLOPT_WRITEDATA, (void *)&(chunks[i]));
+
+        // add the individual transfer
+        curl_multi_add_handle(multi_handle, handles[i]);
+
+        g_string_free(url, TRUE);
+
+        // move on to the next cluster node
+        i++;
+    }
+
+    g_mutex_unlock(&cluster_mtx);
+
+    /* Wait for the transfers */
+    while (still_running)
+    {
+        CURLMcode mc = curl_multi_perform(multi_handle, &still_running);
+
+        if (still_running)
+            /* wait for activity, timeout or "nothing" */
+            mc = curl_multi_poll(multi_handle, NULL, 0, 1000, NULL);
+
+        if (mc)
+            break;
+    }
+
+    /* See how the transfers went */
+    while ((msg = curl_multi_info_read(multi_handle, &msgs_left)))
+    {
+        if (msg->msg == CURLMSG_DONE)
+        {
+            int idx;
+            /* Find out which handle this message is about */
+            for (idx = 0; idx < handle_count; idx++)
+            {
+                int found = (msg->easy_handle == handles[idx]);
+                if (found)
+                    break;
+            }
+
+            long response_code = 0;
+            curl_easy_getinfo(msg->easy_handle, CURLINFO_RESPONSE_CODE, &response_code);
+
+            printf("[C] HTTP transfer #%d completed; cURL status %d, HTTP code %ld.\n", idx + 1, msg->data.result, response_code);
+
+            // reduce (gather) the moments and mask
+            if (idx == handle_count || msg->data.result != CURLE_OK || response_code != 200)
+                continue;
+
+            if (req->dimx <= 0 || req->dimy <= 0 || req->pixels_I == NULL || req->mask == NULL)
+            {
+                fprintf(stderr, "[C] invalid output buffers or dimensions in fetch_realtime_image_moments\n");
+                continue;
+            }
+
+            size_t pixel_count = (size_t)req->dimx * (size_t)req->dimy;
+            size_t array_count = 1;
+            if (req->intensity == velocity)
+            {
+                if (req->pixels_Iv == NULL)
+                {
+                    fprintf(stderr, "[C] missing velocity output buffer in fetch_realtime_image_moments\n");
+                    continue;
+                }
+                array_count++;
+            }
+            else if (req->intensity == dispersion)
+            {
+                if (req->pixels_Iv == NULL || req->pixels_Iv2 == NULL)
+                {
+                    fprintf(stderr, "[C] missing dispersion output buffer in fetch_realtime_image_moments\n");
+                    continue;
+                }
+                array_count += 2;
+            }
+
+            size_t arrays_size = array_count * pixel_count * sizeof(double);
+            size_t mask_size = pixel_count * sizeof(bool);
+            if (chunks[idx].size != arrays_size + mask_size)
+            {
+                fprintf(stderr, "[C] unexpected moment response size from cluster node (expected %zu bytes, got %zu)\n", arrays_size + mask_size, chunks[idx].size);
+                continue;
+            }
+
+            const double *restrict pixels_I = (const double *)chunks[idx].memory;
+            const double *restrict pixels_Iv = NULL;
+            const double *restrict pixels_Iv2 = NULL;
+            const bool *restrict mask = (const bool *)(chunks[idx].memory + arrays_size);
+
+            if (req->intensity == velocity)
+                pixels_Iv = pixels_I + pixel_count;
+            else if (req->intensity == dispersion)
+            {
+                pixels_Iv = pixels_I + pixel_count;
+                pixels_Iv2 = pixels_Iv + pixel_count;
+            }
+
+            if (req->intensity == maximum)
+            {
+#pragma GCC ivdep
+                for (size_t pixel = 0; pixel < pixel_count; pixel++)
+                    req->pixels_I[pixel] = MAX(req->pixels_I[pixel], pixels_I[pixel]);
+                printf("[C] /moment/<maximum>::OK.\n");
+            }
+            else if (req->intensity == velocity)
+            {
+#pragma GCC ivdep
+                for (size_t pixel = 0; pixel < pixel_count; pixel++)
+                {
+                    req->pixels_I[pixel] += pixels_I[pixel];
+                    req->pixels_Iv[pixel] += pixels_Iv[pixel];
+                }
+                printf("[C] /moment/<velocity>::OK.\n");
+            }
+            else
+            {
+#pragma GCC ivdep
+                for (size_t pixel = 0; pixel < pixel_count; pixel++)
+                {
+                    req->pixels_I[pixel] += pixels_I[pixel];
+                    req->pixels_Iv[pixel] += pixels_Iv[pixel];
+                    req->pixels_Iv2[pixel] += pixels_Iv2[pixel];
+                }
+                printf("[C] /moment/<dispersion>::OK.\n");
+            }
+
+#pragma GCC ivdep
+            for (size_t pixel = 0; pixel < pixel_count; pixel++)
+                req->mask[pixel] |= mask[pixel];
+            printf("[C] /moment/<image>::OK.\n");
+        }
+    }
+
+    /* remove the transfers and cleanup the handles */
+    for (i = 0; i < handle_count; i++)
+    {
+        curl_multi_remove_handle(multi_handle, handles[i]);
+        curl_easy_cleanup(handles[i]);
+        free(chunks[i].memory);
+    }
+
+    curl_multi_cleanup(multi_handle);
+
+    pthread_exit(NULL);
+}
+
 void *fetch_image(void *ptr)
 {
     if (ptr == NULL)
@@ -9154,7 +9586,7 @@ void *fetch_image(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[2 * req->len];
+    char datasetid[3 * req->len];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)

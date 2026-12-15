@@ -1,8 +1,8 @@
 #pragma once
 
 #define VERSION_MAJOR 5
-#define VERSION_MINOR 2
-#define VERSION_SUB 5
+#define VERSION_MINOR 3
+#define VERSION_SUB 0
 
 #define STR_HELPER(x) #x
 #define STR(x) STR_HELPER(x)
@@ -11,5 +11,5 @@
     "FITSWEBQLSE v" STR(VERSION_MAJOR) "." STR(VERSION_MINOR) "." STR( \
         VERSION_SUB)
 
-#define WASM_VERSION "26.04.06.0"
-#define VERSION_STRING "F/SV2026-08-31.0"
+#define WASM_VERSION "26.12.10.0"
+#define VERSION_STRING "F/SV2026-12-15.0"

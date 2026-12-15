@@ -5,10 +5,10 @@
     sudo dnf install git
     sudo dnf autoremove
 
-# 0.1 GCC Toolset 14
+# 0.1 GCC Toolset 16
 
-    sudo dnf install gcc-toolset-14
-    ~/.bash_profile: scl enable gcc-toolset-14 bash
+    sudo dnf install gcc-toolset-16
+    ~/.bash_profile: scl enable gcc-toolset-16 bash
 
 # 1. Install Intel oneAPI Base + HPC kits (works well on AMD CPUs too, not just Intel's)
 
@@ -35,6 +35,10 @@ gpgkey=https://yum.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.
 
 # 3. NASM
 
+    sudo dnf install nasm
+
+    or
+
     wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.01/nasm-2.16.01.tar.gz
     tar zxvf nasm-2.16.01.tar.gz
     cd nasm-2.16.01
@@ -46,9 +50,13 @@ gpgkey=https://yum.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.
 
     visit https://www.linuxfromscratch.org/blfs/view/svn/multimedia/x265.html
     
-    wget https://bitbucket.org/multicoreware/x265_git/downloads/x265_4.2.tar.gz
-    tar zxvf x265_4.2.tar.gz
-    cd x265_4.2
+    git clone https://github.com/Multicorewareinc/x265.git
+
+    or
+
+    wget https://github.com/Multicorewareinc/x265/releases/download/4.3/x265_4.3.tar.gz
+    tar zxvf x265_4.3.tar.gz
+    cd x265_4.3
 
     mkdir -p build
     cd build
@@ -63,17 +71,25 @@ gpgkey=https://yum.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.
 
 # 5. libmicrohttpd
 
-    ('--enable-experimental' is needed for websocket support, define MICROWS in the Makefile)
+    CentOS Stream 9: sudo dnf config-manager --set-enabled crb
+
+    sudo dnf install libmicrohttpd-devel
+
+    alternatively (for the latest version):    
 
     wget https://ftpmirror.gnu.org/libmicrohttpd/libmicrohttpd-latest.tar.gz
     tar zxvf libmicrohttpd-latest.tar.gz
-    cd libmicrohttpd-1.0.2
-    ./configure --enable-experimental
+    cd libmicrohttpd-1.0.11
+    ./configure
     make
     sudo make install
 
 # 6. libcpuid
     
+    sudo dnf install libcpuid-devel
+
+    or
+
     wget https://github.com/anrieff/libcpuid/releases/download/v0.7.0/libcpuid-0.7.0.tar.gz
     tar zxvf libcpuid-0.7.0.tar.gz
     cd libcpuid-0.7.0
@@ -83,33 +99,37 @@ gpgkey=https://yum.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.
 
 # 7. CFITSIO
 
-    wget https://heasarc.gsfc.nasa.gov/FTP/software/fitsio/c/cfitsio-4.6.2.tar.gz
-    tar zxvf cfitsio-4.6.2.tar.gz
-    cd cfitsio-4.6.2
+    wget https://heasarc.gsfc.nasa.gov/FTP/software/fitsio/c/cfitsio-4.7.0.tar.gz
+    tar zxvf cfitsio-4.7.0.tar.gz
+    cd cfitsio-4.7.0
     ./configure --prefix=/usr/local --enable-reentrant
     make -j16
     sudo make install
 
 # 8. WCSLIB
 
-    wget ftp://ftp.atnf.csiro.au/pub/software/wcslib/wcslib-8.7.tar.bz2
-    bunzip2 wcslib-8.7.tar.bz2
-    tar xvf wcslib-8.7.tar
-    cd wcslib-8.7
+    wget https://www.atnf.csiro.au/computing/software/wcs/wcslib-releases/wcslib-8.10.tar.bz2
+    bunzip2 wcslib-8.10.tar.bz2
+    tar xvf wcslib-8.10.tar
+    cd wcslib-8.10
     ./configure --prefix=/usr/local
     make
     sudo make install
 
 # 9. Starlink AST
 
-    wget https://github.com/Starlink/ast/releases/download/v9.2.12/ast-9.2.12.tar.gz
-    tar zxvf ast-9.2.12.tar.gz
-    cd ast-9.2.12
+    wget https://github.com/Starlink/ast/releases/download/v9.5.0/ast-9.5.0.tar.gz
+    tar zxvf ast-9.5.0.tar.gz
+    cd ast-9.5.0
     ./configure --prefix=/usr/local
     make -j16
     sudo make install
 
 # 10. ZeroMQ
+
+    sudo dnf install zeromq-devel
+
+    or
 
     wget https://github.com/zeromq/libzmq/archive/refs/tags/v4.3.5.tar.gz
     tar zxvf v4.3.5.tar.gz
@@ -119,6 +139,10 @@ gpgkey=https://yum.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.
 
 # 11. CZMQ
 
+    sudo dnf install czmq-devel
+
+    or
+
     wget https://github.com/zeromq/czmq/archive/refs/tags/v4.2.1.tar.gz
     tar zxvf v4.2.1.tar.gz
     cd czmq-4.2.1
@@ -127,6 +151,10 @@ gpgkey=https://yum.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.
     sudo ldconfig
 
 # 12. jemalloc
+
+    sudo dnf install jemalloc-devel
+
+    or
 
     wget https://github.com/jemalloc/jemalloc/releases/download/5.3.0/jemalloc-5.3.0.tar.bz2
     bunzip2 jemalloc-5.3.0.tar.bz2

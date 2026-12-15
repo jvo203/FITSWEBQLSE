@@ -13,10 +13,9 @@
 #include "ws.h"
 #include "mjson.h"
 #include "hash_table.h"
+#include "microhttpd_ws_compat.h"
 
 void *send_cluster_heartbeat(void *arg);
-
-#include <microhttpd_ws.h>
 
 // combined WebSocket write functions, to be used from FORTRAN
 // image/spectrum/polarisation
@@ -2811,6 +2810,9 @@ on_ws_connection(void *cls,
          * See also: https://tools.ietf.org/html/rfc6455#section-4.2.2
          */
         MHD_add_response_header(response,
+                                MHD_HTTP_HEADER_CONNECTION,
+                                "Upgrade");
+        MHD_add_response_header(response,
                                 MHD_HTTP_HEADER_UPGRADE,
                                 "websocket");
         MHD_add_response_header(response,
@@ -2826,9 +2828,10 @@ on_ws_connection(void *cls,
         /* return error page */
         struct MHD_Response *response;
         response =
-            MHD_create_response_from_buffer_static(
+            MHD_create_response_from_buffer(
                 strlen(PAGE_INVALID_WEBSOCKET_REQUEST),
-                PAGE_INVALID_WEBSOCKET_REQUEST);
+                (void *)PAGE_INVALID_WEBSOCKET_REQUEST,
+                MHD_RESPMEM_PERSISTENT);
         ret = MHD_queue_response(connection,
                                  MHD_HTTP_BAD_REQUEST,
                                  response);

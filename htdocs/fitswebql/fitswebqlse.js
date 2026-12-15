@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-08-31.0";
+    return "JS2026-12-09.2";
 }
 
 function uuidv4() {
@@ -760,7 +760,6 @@ function getStrokeStyle() {
             style = "rgba(255,204,0,1.0)";//yellowish ALMAWebQL v2
     }
 
-
     if (theme == 'dark') {
         if (colourmap == "green")
             //style = "rgba(255,127,80,0.9)";//orange
@@ -776,11 +775,17 @@ function getStrokeStyle() {
             style = "rgba(255,215,0,1.0)";//gold
 
         if (colourmap == "hot")
-            style = "rgba(0,191,255,1.0)";//deepskyblue
+            style = "rgba(0,191,255,1.0)";//deepskyblue        
 
         //if(document.getElementById('colourmap').value == "rainbow")// || document.getElementById('colourmap').value == "parula" || document.getElementById('colourmap').value == "viridis")
         //	style = "rgba(204,204,204,0.9)" ;
     }
+
+    // use a predominantly green colour for the wolfram colourmap
+    if (colourmap == "wolfram")
+        style = "rgba(0,255,0,1.0)";//green
+
+    //console.log("getStrokeStyle: theme:", theme, "colourmap:", colourmap, "style:", style);
 
     return style;
 }
@@ -1094,6 +1099,10 @@ function plot_spectrum(dataArray) {
       if (d3.select("#pvline").attr("opacity") > 0.0)
         return;
     } catch (e) { };*/
+
+    // do not plot the spectrum if the moment map is not "mean" or "integrated"
+    if (moment_map != "mean" && moment_map != "integrated")
+        return;
 
     if (mousedown)
         return;
@@ -2219,13 +2228,22 @@ function crosshair_move(event) {
     // get the FITS data container
     let fitsData = fitsContainer[va_count - 1];
 
-    // get the 'PVCanvas2'
+    // get the source-resolution alpha canvas for the P-V image
     let canvas = document.getElementById("PVCanvas2");
 
-    // apply a 10-pixel correction to x and y
-    let coordX = tooltipX - 10;
-    let coordY = tooltipY - 10;
-    let pixel = canvas.getContext('2d').getImageData(coordX, coordY, 1, 1).data;
+    let canvasPixelX = Math.trunc(tooltipX - 10);
+    let canvasPixelY = Math.trunc(tooltipY - 10);
+    let plotX = canvasPixelX + 0.5 - (_svg_left - 10);
+    let plotY = canvasPixelY + 0.5 - (_svg_top - 10);
+    let pixelX = Math.floor((_svg_width - plotX) * canvas.width / _svg_width);
+    let pixelY = Math.floor(
+        (canvas.dataset.flipY == "true" ? _svg_height - plotY : plotY) *
+        canvas.height / _svg_height
+    );
+    pixelX = clamp(pixelX, 0, canvas.width - 1);
+    pixelY = clamp(pixelY, 0, canvas.height - 1);
+
+    let pixel = canvas.getContext('2d').getImageData(pixelX, pixelY, 1, 1).data;
 
     // read the original value from the alpha channel
     let alpha = pixel[3];
@@ -2855,6 +2873,9 @@ function webgl_viewport_renderer(gl, container, height) {
     } else {
         if (image.tone_mapping.flux == "ratio")
             var params = [image.tone_mapping.median, multiplier * image.tone_mapping.ratio_sensitivity, image.tone_mapping.black, image.tone_mapping.white];
+        else if (image.tone_mapping.flux == "z-score") {
+            var params = [image.tone_mapping.median, multiplier, image.tone_mapping.black, image.tone_mapping.white];
+        }
         else
             var params = [image.tone_mapping.median, multiplier * image.tone_mapping.sensitivity, image.tone_mapping.black, image.tone_mapping.white];
 
@@ -3030,6 +3051,9 @@ function webgl_composite_viewport_renderer(gl, container, height) {
             gl.uniform4fv(locationOfParams[index - 1], params);
         } else if (tone_mapping.flux == "ratio") {
             let params = [tone_mapping.median, multiplier * tone_mapping.ratio_sensitivity, tone_mapping.black, tone_mapping.white];
+            gl.uniform4fv(locationOfParams[index - 1], params);
+        } else if (tone_mapping.flux == "z-score") {
+            let params = [tone_mapping.median, multiplier, tone_mapping.black, tone_mapping.white];
             gl.uniform4fv(locationOfParams[index - 1], params);
         }
         else {
@@ -4691,6 +4715,13 @@ function process_hdr_image(img_width, img_height, pixels, alpha, tone_mapping, i
     }
 
     if (imageContainer[index - 1] != null) {
+        // just in case cancel the viewport animation loop
+        try {
+            cancelAnimationFrame(viewport.loopId);
+        } catch (e) {
+            console.log('NON-CRITICAL:', e);
+        }
+
         if (!streaming) {
             clear_webgl_image_buffers(index);
         }
@@ -5911,6 +5942,9 @@ function webgl_image_renderer(index, gl, width, height) {
         } else {
             if (image.tone_mapping.flux == "ratio")
                 var params = [image.tone_mapping.median, multiplier * image.tone_mapping.ratio_sensitivity, image.tone_mapping.black, image.tone_mapping.white];
+            else if (image.tone_mapping.flux == "z-score") {
+                var params = [image.tone_mapping.median, multiplier, image.tone_mapping.black, image.tone_mapping.white];
+            }
             else
                 var params = [image.tone_mapping.median, multiplier * image.tone_mapping.sensitivity, image.tone_mapping.black, image.tone_mapping.white];
 
@@ -6449,14 +6483,15 @@ async function open_websocket_connection(_datasetId, index) {
                         offset += 4;
                         console.log("type: image, no_planes:", no_planes);
 
-                        if (no_planes != plane_count) {
+                        let expectedPlanes = moment_map == "mean" || moment_map == "integrated" ? plane_count : 1;
+                        if (no_planes != expectedPlanes) {
                             show_critical_error();
                             return;
                         }
 
-                        var tone_array = new Array(plane_count);
+                        var tone_array = new Array(no_planes);
 
-                        for (let i = 1; i <= plane_count; i++) {
+                        for (let i = 1; i <= no_planes; i++) {
                             let tone_mapping = new Object();
                             let p = 0.5;
                             tone_mapping.lmin = Math.log(p);
@@ -6581,7 +6616,7 @@ async function open_websocket_connection(_datasetId, index) {
 
                             // decompressZFP returns std::vector<float>
                             // decompressZFPimage returns Float32Array but emscripten::typed_memory_view is buggy
-                            var res = WASM.decompressZFPimage(img_width, img_height, plane_count, frame_pixels);
+                            var res = WASM.decompressZFPimage(img_width, img_height, no_planes, frame_pixels);
                             const pixels = WASM.HEAPF32.slice(res[0] / 4, res[0] / 4 + res[1]);
 
                             var res = WASM.decompressLZ4mask(img_width, img_height, frame_mask);
@@ -6592,10 +6627,10 @@ async function open_websocket_connection(_datasetId, index) {
                             // console.log("image width: ", img_width, "height: ", img_height, "elapsed: ", elapsed, "[ms]");
 
                             if (!spectrum_view) {
-                                var StokesP = new Array(plane_count);
+                                var StokesP = new Array(no_planes);
 
-                                if (plane_count > 1) {
-                                    for (let i = 0; i < plane_count; i++) {
+                                if (no_planes > 1) {
+                                    for (let i = 0; i < no_planes; i++) {
                                         // extract each plane from pixels
                                         let pixels_i = pixels.slice(i * img_width * img_height, (i + 1) * img_width * img_height);
                                         process_hdr_image(img_width, img_height, pixels_i, alpha, tone_array[i], i + 1);
@@ -6609,8 +6644,8 @@ async function open_websocket_connection(_datasetId, index) {
                                 if (displayContours)
                                     update_contours();
 
-                                if (plane_count > 1 && va_count == 1 && has_polarisation) {
-                                    polarisation = compute_polarisation(StokesP, alpha, plane_count);
+                                if (no_planes > 1 && va_count == 1 && has_polarisation) {
+                                    polarisation = compute_polarisation(StokesP, alpha, no_planes);
                                     polarisation.pol_width = img_width;
                                     polarisation.pol_height = img_height;
                                     console.log("polarisation:", polarisation);
@@ -6643,10 +6678,10 @@ async function open_websocket_connection(_datasetId, index) {
                         var histogram = new Int32Array(received_msg, offset, nbins);
                         offset += nbins * 4;
 
-                        if (plane_count > 1) {
-                            nbins = histogram.length / plane_count;
+                        if (no_planes > 1) {
+                            nbins = histogram.length / no_planes;
 
-                            for (let i = 0; i < plane_count; i++) {
+                            for (let i = 0; i < no_planes; i++) {
                                 fitsContainer[i].histogram = histogram.slice(i * nbins, (i + 1) * nbins);
                             }
                         } else {
@@ -6666,7 +6701,7 @@ async function open_websocket_connection(_datasetId, index) {
                             display_legend();
                         }
 
-                        // remove the axes & spectrum if (moment_map != "mean" && moment_map != "integrated")                        
+                        // remove the axes & spectrum if (moment_map != "mean" && moment_map != "integrated")
                         if (moment_map != "mean" && moment_map != "integrated") {
                             let elem = document.getElementById("SpectrumCanvas");
 
@@ -7101,6 +7136,8 @@ async function open_websocket_connection(_datasetId, index) {
                             //place the image onto the PV canvas
                             var c = document.getElementById('PVCanvas');
                             var c2 = document.getElementById('PVCanvas2');
+                            c2.width = pv_width;
+                            c2.height = pv_height;
                             var dst_width = c.width / 2;
                             var dst_height = c.height;
                             var offset = 0.05 * c.height;
@@ -7119,37 +7156,27 @@ async function open_websocket_connection(_datasetId, index) {
                             ctx.msImageSmoothingEnabled = false;
                             ctx.imageSmoothingEnabled = false;
 
-                            var ctx2 = c2.getContext("2d"/*, { willReadFrequently: true }*/); // runs out of memory if willReadFrequently is set to true
-                            ctx2.webkitImageSmoothingEnabled = false;
-                            ctx2.msImageSmoothingEnabled = false;
-                            ctx2.imageSmoothingEnabled = false;
+                            // Keep the readback canvas source-sized to avoid a large read-optimized backing store.
+                            var ctx2 = c2.getContext("2d", { willReadFrequently: true });
+                            ctx2.putImageData(pvData, 0, 0);
 
                             // clear the right half of the PV canvas
                             ctx.clearRect(c.width / 2, 0, c.width, c.height);
-                            ctx2.clearRect(c2.width / 2, 0, c2.width, c2.height);
 
                             // save the current transformation matrix
                             ctx.save();
-                            ctx2.save();
 
-                            var flipY = false;
+                            var flipY = vmin < vmax;
+                            c2.dataset.flipY = String(flipY);
 
                             if (vmin < vmax) {
                                 // flip both the X and Y axes
                                 ctx.translate(c.width, c.height + offset);
                                 ctx.scale(-1, -1); // X was -1
-
-                                ctx2.translate(c.width, c.height + offset);
-                                ctx2.scale(-1, -1); // X was -1
-
-                                flipY = true;
                             } else {
                                 // flip the X axis only
                                 ctx.translate(c.width, offset);
                                 ctx.scale(-1, 1); // X was -1
-
-                                ctx2.translate(c.width, offset);
-                                ctx2.scale(-1, 1); // X was -1
 
                                 // swap vmin and vmax
                                 let tmp = vmin;
@@ -7159,7 +7186,6 @@ async function open_websocket_connection(_datasetId, index) {
 
                             // then place the new PV diagram onto the ctx canvas
                             // ctx.drawImage(pvCanvas, 0, 0, pv_width, pv_height, 3 * dst_width / 2 - img_width / 2, (dst_height - img_height) / 2, img_width, img_height); // normal X axis
-                            ctx2.drawImage(pvCanvas, 0, 0, pv_width, pv_height, (dst_width - img_width) / 2, (dst_height - img_height) / 2, img_width, img_height); // the X axis has been reversed
 
                             // set the alpha channel to 255 for pvData
                             var data = pvData.data;
@@ -7175,7 +7201,6 @@ async function open_websocket_connection(_datasetId, index) {
 
                             // restore the transformation matrix
                             ctx.restore();
-                            ctx2.restore();
 
                             if (va_count == 1) {
                                 pv_axes(3 * dst_width / 2 - img_width / 2, offset + (dst_height - img_height) / 2, img_width, img_height, vmin, vmax, pmin[0], pmax[0], pmean[0], pstd[0], pvx1, pvy1, pvx2, pvy2);
@@ -10132,11 +10157,67 @@ function change_moment_map() {
 
     console.log("new moment map:", moment_map);
 
+    displayPolarisation = moment_map == "mean" || moment_map == "integrated"
+        ? localStorage_read_boolean("displayPolarisation", true)
+        : false;
+
+    let polarisationMenu = document.getElementById("displayPolarisation");
+    if (polarisationMenu != null) {
+        polarisationMenu.innerHTML = displayPolarisation
+            ? '<span class="fas fa-check-square"></span> polarisation'
+            : '<span class="far fa-square"></span> polarisation';
+    }
+
+    let polarisationDisplay = displayPolarisation ? "block" : "none";
+    let polarisationCanvas = document.getElementById("PolarisationCanvas");
+    let polarisationViewport = document.getElementById("PolarisationViewport");
+    if (polarisationCanvas != null)
+        polarisationCanvas.style.display = polarisationDisplay;
+    if (polarisationViewport != null)
+        polarisationViewport.style.display = polarisationDisplay;
+
     display_hourglass();
 
     image_count = 0;
     viewport_count = 0;
     spectrum_count = 0;
+
+    try {
+        clear_webgl_zoom_buffers();
+    } catch (e) { };
+
+    // store the current colourmap for velocity/dispersion moment maps, so that it can be restored when switching back to intensity moment maps
+    if (moment_map == "velocity" /*|| moment_map == "dispersion"*/) {
+        // only switch to the "wolfram" colourmap if the previous_colourmap is null, otherwise keep the previous_colourmap
+        // this check is needed if a user selects a velocity map, then switches to a dispersion map, and then switches back to a normal intensity map,
+        // in which case the <previous_colourmap> should be restored instead of switching to the "wolfram" colourmap
+        if (previous_colourmap == null) {
+            previous_colourmap = colourmap;
+
+            // switch to the "wolfram" colourmap for velocity/dispersion moment maps
+            colourmap = "wolfram";
+
+            if (!composite_view) {
+                for (let index = 1; index <= Math.max(va_count, plane_count); index++) {
+                    let colourmapSelect = document.getElementById('colourmap' + index);
+                    if (colourmapSelect != null)
+                        colourmapSelect.value = colourmap;
+                }
+            }
+        }
+    } else if (previous_colourmap != null) {
+        // restore the previous colourmap when switching back to intensity moment maps        
+        colourmap = previous_colourmap;
+        previous_colourmap = null;
+
+        if (!composite_view) {
+            for (let index = 1; index <= Math.max(va_count, plane_count); index++) {
+                let colourmapSelect = document.getElementById('colourmap' + index);
+                if (colourmapSelect != null)
+                    colourmapSelect.value = colourmap;
+            }
+        }
+    }
 
     for (let index = 1; index <= va_count; index++)
         cube_refresh(index);
@@ -10269,7 +10350,7 @@ function add_histogram_line(g, pos, width, height, offset, info, position, addLi
         var black = (parseFloat(flux_elem.attr("black")) - min) / (max - min) * width;
         var white = (parseFloat(flux_elem.attr("white")) - min) / (max - min) * width;
 
-        if (document.getElementById('flux' + index).value != "logistic" && document.getElementById('flux' + index).value != "ratio") {
+        if (document.getElementById('flux' + index).value != "logistic" && document.getElementById('flux' + index).value != "ratio" && document.getElementById('flux' + index).value != "z-score") {
             switch (info) {
                 case 'black':
                     d.x = Math.min(white - x - 1, d.x);
@@ -10277,6 +10358,29 @@ function add_histogram_line(g, pos, width, height, offset, info, position, addLi
 
                 case 'white':
                     d.x = Math.max(black - x + 1, d.x);
+                    break;
+
+                default:
+                    break;
+            }
+        }
+
+        if (document.getElementById('flux' + index).value == "z-score") {
+            let median = (parseFloat(flux_elem.attr("median")) - min) / (max - min) * width;
+
+            // enforce ordering: black < median < white
+            switch (info) {
+                case 'black':
+                    d.x = Math.min(median - x - 1, d.x);
+                    break;
+
+                case 'median':
+                    d.x = Math.max(black - x + 1, d.x);
+                    d.x = Math.min(white - x - 1, d.x);
+                    break;
+
+                case 'white':
+                    d.x = Math.max(median - x + 1, d.x);
                     break;
 
                 default:
@@ -10331,6 +10435,12 @@ function add_histogram_line(g, pos, width, height, offset, info, position, addLi
         if (document.getElementById('flux' + index).value == "square") {
             image.tone_mapping.black = black;
             image.tone_mapping.sensitivity = 1 / (white - black);
+        }
+
+        if (document.getElementById('flux' + index).value == "z-score") {
+            image.tone_mapping.black = black;
+            image.tone_mapping.white = white;
+            image.tone_mapping.median = median;
         }
 
         var multiplier = get_noise_sensitivity(noise_sensitivity);
@@ -10604,6 +10714,9 @@ function get_flux(value, flux, black, white, median, multiplier, index) {
         case 'square':
             return get_flux_value_square(value, black, white);
             break;
+        case 'z-score':
+            return get_flux_value_linear(value, black, white, median, multiplier);
+            break;
         default:
             return NaN;
             break;
@@ -10762,6 +10875,22 @@ function get_flux_path_linear(width, height, black, white) {
     return path;
 }
 
+function get_flux_path_z_score(width, height, black, white, median, multiplier, index) {
+    // start at the black point and zero height
+    var path = "M0 " + (emStrokeWidth + height - 1) + " L" + black + " " + (emStrokeWidth + height - 1);
+
+    // black to median segment (scaled pixel is 0.5 at median)
+    path += " L" + median + " " + (emStrokeWidth + (height - 1) * 0.5); //0.5
+
+    // then median to white segment (scaled pixel is 1.0 at white)
+    path += " L" + white + " " + emStrokeWidth;//0
+
+    // then finish the line
+    path += " L" + width + " " + emStrokeWidth;//0
+
+    return path;
+}
+
 function get_flux_path(width, height, flux, black, white, median, multiplier, index) {
     let fitsData = imageContainer[index - 1].tone_mapping;
     var min = fitsData.min;
@@ -10794,6 +10923,10 @@ function get_flux_path(width, height, flux, black, white, median, multiplier, in
 
         case 'square':
             return get_flux_path_square(width, height, min, max, black, white, index);
+            break;
+
+        case 'z-score':
+            return get_flux_path_z_score(width, height, black, white, median, multiplier, index);
             break;
 
         default:
@@ -10885,7 +11018,14 @@ function setup_histogram_interaction(index) {
             add_histogram_line(group, white, width, height, offset, 'white', 'top right', true, index);
             break;
 
+        case 'z-score':
+            add_histogram_line(group, black, width, height, offset, 'black', 'right', false, index);
+            add_histogram_line(group, white, width, height, offset, 'white', 'top left', true, index);
+            add_histogram_line(group, median, width, height, offset, 'median', 'right', true, index);
+            break;
+
         default:
+            // this will cover 'logistic' and any other flux types that may be added in the future
             add_histogram_line(group, median, width, height, offset, 'median', 'right', true, index);
             break;
     };
@@ -11379,10 +11519,14 @@ function display_preferences(index) {
             .attr("class", "control-label")
             .html("moment map:&nbsp; ");
 
+        const momentMapOptions = composite_view
+            ? "<option value='mean'>mean (-1)</option><option value='integrated'>integrated (0)</option>"
+            : "<option value='mean'>mean (-1)</option><option value='integrated'>integrated (0)</option><option value='velocity'>velocity (1)</option><option value='dispersion'>dispersion σ (2)</option><option value='maximum'>maximum (8)</option>";
+
         tmpA.append("select")
             .attr("id", "moment_map")
             .attr("onchange", "javascript:change_moment_map();")
-            .html("<option value='mean'>mean (-1)</option><option value='integrated'>integrated (0)</option>");
+            .html(momentMapOptions);
 
         document.getElementById('moment_map').value = moment_map;
     }
@@ -11419,6 +11563,28 @@ function change_intensity_plane() {
     }
 
     console.log("change_intensity_plane: index = ", index);
+
+    let momentMapChanged = false;
+    let momentMapSelect = document.getElementById("moment_map");
+
+    if (momentMapSelect != null) {
+        let isMultiPlane = plane_count > 1;
+        let disableHigherMoments = isMultiPlane && index != 1;
+        for (let option of momentMapSelect.options) {
+            if (option.value != "mean" && option.value != "integrated")
+                option.disabled = disableHigherMoments;
+        }
+
+        if (isMultiPlane) {
+            let defaultMomentMap = window.location.search.indexOf('fugin') > 0 ? "mean" : "integrated";
+            momentMapChanged = moment_map != defaultMomentMap;
+            momentMapSelect.value = defaultMomentMap;
+            moment_map = defaultMomentMap;
+        }
+    }
+
+    if (momentMapChanged)
+        change_moment_map();
 
     // clear the existing image WebGL buffers
     clear_webgl_image_buffers(previous_plane);
@@ -11629,7 +11795,7 @@ function display_histogram(index, initPlanes = true) {
             .style("padding-left", "0");
     }
 
-    var colourmap_string = "<option>amber</option><option>red</option><option>green</option><option>blue</option><option>greyscale</option><option>negative</option><option disabled>---</option><option>cubehelix</option><option>haxby</option><option>hot</option><option>parula</option><option>rainbow</option><option disabled>---</option><option>inferno</option><option>magma</option><option>plasma</option><option>viridis</option>";
+    var colourmap_string = "<option value=\"amber\">amber</option><option value=\"red\">red</option><option value=\"green\">green</option><option value=\"blue\">blue</option><option value=\"greyscale\">greyscale</option><option value=\"negative\">negative</option><option disabled>---</option><option value=\"wolfram\">blue-white-red</option><option value=\"cubehelix\">cubehelix</option><option value=\"haxby\">haxby</option><option value=\"hot\">hot</option><option value=\"parula\">parula</option><option value=\"rainbow\">rainbow</option><option disabled>---</option><option value=\"inferno\">inferno</option><option value=\"magma\">magma</option><option value=\"plasma\">plasma</option><option value=\"viridis\">viridis</option>";
 
     tmpA = imageDropdown.append("li")
         //.style("background-color", "#FFF")
@@ -11666,7 +11832,7 @@ function display_histogram(index, initPlanes = true) {
         //.attr("class", "form-control")
         .attr("id", "flux" + index)
         .attr("onchange", "javascript:image_count=0;change_tone_mapping(" + index + ",true);")
-        .html("<option value='linear'>linear</option><option value='legacy'>logarithmic</option><option value='logistic'>logistic</option><option value='ratio'>ratio</option><option value='square'>square</option>");//<option value='log'>log</option>
+        .html("<option value='linear'>linear</option><option value='legacy'>logarithmic</option><option value='logistic'>logistic</option><option value='ratio'>ratio</option><option value='square'>square</option>");//<option value='log'>log</option>//<option value='z-score'>z-score</option>
 
     document.getElementById('flux' + index).value = imageData.tone_mapping.flux;
     //document.querySelectorAll('[value="' + fitsData.flux + '"]')[0].text = fitsData.flux + ' (default)' ;
@@ -13473,6 +13639,9 @@ function swap_viewports() {
 function pv_event(event) {
     // console.log("pv_event");
 
+    if (moment_map != "mean" && moment_map != "integrated")
+        return;
+
     let fitsData = fitsContainer[va_count - 1];
 
     if (fitsData != null) {
@@ -13545,8 +13714,8 @@ function pv_event(event) {
 
             div.append("canvas")
                 .attr("id", "PVCanvas2")
-                .attr("width", width)
-                .attr("height", height)
+                .attr("width", 1)
+                .attr("height", 1)
                 .attr('style', 'position: fixed; left: 10px; top: 10px; visibility: hidden;');
 
             div.append("canvas")
@@ -14867,9 +15036,12 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
 
     //set up the spectrum rendering loop
     function update_spectrum() {
+        if (windowLeft) {
+            svgNode.__spectrumLoopRunning = false;
+            return;
+        }
 
-        if (!windowLeft)
-            requestAnimationFrame(update_spectrum);
+        requestAnimationFrame(update_spectrum);
 
         //spectrum
         try {
@@ -14920,12 +15092,61 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
         .on('wheel.body', e => { });
 
     var svg = d3.select("#FrontSVG");
+    var svgNode = svg.node();
 
     //add a bounding box
     if (theme == 'light')
         var strokeStyle = "white";
     else
         var strokeStyle = "black";
+
+    let pointerStart = null;
+    const pointerNamespace = ".open" + index;
+
+    function open_single_dataset() {
+        const paramName = isLocal ? "filename" : "datasetId";
+        const url = new URL(window.location.href);
+        const selectedValue = url.searchParams.get(paramName + index);
+
+        if (selectedValue === null) {
+            console.error("Could not find the selected image parameter:", paramName + index);
+            return;
+        }
+
+        for (const key of Array.from(url.searchParams.keys())) {
+            if (key.startsWith(paramName) && /^\d+$/.test(key.slice(paramName.length)))
+                url.searchParams.delete(key);
+        }
+
+        url.searchParams.set(paramName, selectedValue);
+        window.location.assign(url.href);
+    }
+
+    svg.on("pointerdown" + pointerNamespace, function (event) {
+        if (event.target.id !== "image_rectangle" + index || !event.isPrimary || event.button !== 0)
+            return;
+
+        pointerStart = {
+            id: event.pointerId,
+            x: event.clientX,
+            y: event.clientY
+        };
+    })
+        .on("pointerup" + pointerNamespace, function (event) {
+            if (pointerStart === null || event.pointerId !== pointerStart.id)
+                return;
+
+            const distance = Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y);
+            const releasedOnImage = event.target.classList.contains("image_rectangle");
+            pointerStart = null;
+
+            if (distance <= 5 && releasedOnImage)
+                open_single_dataset();
+        })
+        .on("pointercancel" + pointerNamespace, function (event) {
+            if (pointerStart !== null && event.pointerId === pointerStart.id)
+                pointerStart = null;
+        });
 
     //svg image rectangle for zooming-in
     var rect = svg.append("rect")
@@ -14942,55 +15163,11 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
         .attr("opacity", (index == va_count) ? 0.5 : 0.0)
         .call(drag)
         .call(zoom)
-        .on("click", function () {
-            if (isLocal) {
-                //parse window.location to get the value of filename<index>
-                let params = window.location.search.split("&");
-                //console.log('URL PARAMS:', params);
-
-                let search = 'filename' + index;
-
-                for (let i = 0; i < params.length; i++) {
-                    if (params[i].indexOf(search) > -1) {
-                        //console.log("found a parameter", params[i]);
-                        let values = params[i].split("=");
-
-                        if (values.length > 1) {
-                            let val = values[values.length - 1];
-                            //console.log('VALUE:', val);
-
-                            window.location = window.location + '&filename=' + val;
-
-                            //window.location = window.location + '&filename=' + encodeURIComponent(datasetId[index-1]) ;
-                        }
-                    }
-                }
-            }
-            else {
-                //parse window.location to get the value of datasetId<index>
-                let params = window.location.search.split("&");
-                //console.log('URL PARAMS:', params);
-
-                let search = 'datasetId' + index;
-
-                for (let i = 0; i < params.length; i++) {
-                    if (params[i].indexOf(search) > -1) {
-                        //console.log("found a parameter", params[i]);
-                        let values = params[i].split("=");
-
-                        if (values.length > 1) {
-                            let val = values[values.length - 1];
-                            //console.log('VALUE:', val);
-
-                            window.location = window.location + '&datasetId=' + val;
-
-                            //window.location = window.location + '&datasetId=' + encodeURIComponent(datasetId[index-1]) ;
-                        }
-                    }
-                }
-            }
-        })
         .on("mouseenter", function (event) {
+            if (svgNode.__activeImageRectangle === index && !windowLeft)
+                return;
+
+            svgNode.__activeImageRectangle = index;
             hide_navigation_bar();
             console.log("switching active view to", d3.select(this).attr("id"));
 
@@ -15007,7 +15184,10 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
             for (let i = 0; i < va_count; i++)
                 spectrum_stack[i] = [];
 
-            requestAnimationFrame(update_spectrum);
+            if (!svgNode.__spectrumLoopRunning) {
+                svgNode.__spectrumLoopRunning = true;
+                requestAnimationFrame(update_spectrum);
+            }
 
             var imageElements = document.getElementsByClassName("image_rectangle");
 
@@ -15087,6 +15267,12 @@ function setup_image_selection_index(index, topx, topy, img_width, img_height) {
             }
         })
         .on("mousemove", function (event) {
+            // return if the element id 'hourglass' exists            
+            if (!d3.select("#hourglass").empty()) {
+                // Element exists
+                return;
+            }
+
             //moving = true;
             windowLeft = false;
 
@@ -15465,6 +15651,13 @@ function setup_image_selection(plane_index = previous_plane) {
         .on("mouseenter", (event) => {
             hide_navigation_bar();
 
+            // just in case cancel the viewport animation loop
+            try {
+                cancelAnimationFrame(viewport.loopId);
+            } catch (e) {
+                console.log('NON-CRITICAL:', e);
+            }
+
             // cancel the image animation loop
             if (va_count == 1) {
                 clear_webgl_image_buffers(plane_index);
@@ -15748,6 +15941,12 @@ function setup_image_selection(plane_index = previous_plane) {
             }
         })
         .on("mousemove", (event) => {
+            // return if the element id 'hourglass' exists            
+            if (!d3.select("#hourglass").empty()) {
+                // Element exists
+                return;
+            }
+
             // cancel the image animation loop
             if (va_count == 1) {
                 clear_webgl_image_buffers(plane_index);
@@ -15981,8 +16180,13 @@ function setup_image_selection(plane_index = previous_plane) {
                 var alpha = imageFrame.alpha[pixel_coord];
 
                 let bunit = fitsData.BUNIT.trim();
-                if (fitsData.depth > 1 && has_velocity_info)
-                    bunit += '•km/s';
+
+                if (moment_map == 'velocity' || moment_map == 'dispersion') {
+                    bunit = "km/s";
+                } else {
+                    if (fitsData.depth > 1 && has_velocity_info)
+                        bunit += '•km/s';
+                }
 
                 if (alpha > 0 && !isNaN(pixel)) {
                     //d3.select("#pixel").text(prefix + pixelVal.toPrecision(3) + " " + bunit).attr("opacity", 1.0) ;
@@ -16201,8 +16405,9 @@ function setup_image_selection(plane_index = previous_plane) {
     let fitsData = fitsContainer[va_count - 1];
 
     if (fitsData != null) {
-        // the P-V Diagram has been disabled in the composite mode
-        if ((fitsData.depth > 1) && (va_count == 1)) {
+        // P-V diagrams are only available for mean and integrated moment maps.
+        if ((fitsData.depth > 1) && (va_count == 1) &&
+            (moment_map == "mean" || moment_map == "integrated")) {
             rect.on("click", pv_event);
         }
     }
@@ -18266,7 +18471,8 @@ function pv_contour(left, top, width, height, pvCanvas, flipY, pv_width, pv_heig
         d3.select("#PVAXISLINE").moveToFront();
     }
 
-    if (!displayPVContours) return;
+    const contourSvg = document.getElementById("PVContourSVG");
+    if (!displayPVContours || contourSvg == null) return;
 
     if (va_count == 1) {
         var pv_pixels = WASM.decompressZFP2D(pv_width, pv_height, frame_pv);
@@ -18383,13 +18589,16 @@ function pv_contour(left, top, width, height, pvCanvas, flipY, pv_width, pv_heig
 
         CRWORKER.addEventListener('message', function (e) {
             //console.log('Worker said: ', e.data);
+            if (document.getElementById("PVContourSVG") !== contourSvg)
+                return;
+
             completed_levels++;
 
             var isoBands = [];
             isoBands.push({ "coords": e.data, "level": i, "val": zs[i] });
 
             //plot the isoBands
-            var elem = d3.select("#PVContourSVG");
+            var elem = d3.select(contourSvg);
             var width = parseFloat(elem.attr("width"));
             var height = parseFloat(elem.attr("height"));
 
@@ -18422,7 +18631,7 @@ function pv_contour(left, top, width, height, pvCanvas, flipY, pv_width, pv_heig
 
             // x,y attributes should not be needed as we set the width and height of the SVG
             // to match the P-V diagram canvas size
-            d3.select("#PVContourSVG").append("svg")
+            d3.select(contourSvg).append("svg")
                 .attr("id", "PVContourPlot")
                 /*.attr("x", parseFloat(elem.attr("x")))
                 .attr("y", parseFloat(elem.attr("y")))*/
@@ -21248,13 +21457,18 @@ function display_legend(index = previous_plane) {
     let fitsData = fitsContainer[index - 1];
 
     var bunit = '';
-    if (fitsData.BUNIT != '') {
-        bunit = fitsData.BUNIT.trim();
 
-        if (fitsData.depth > 1 && has_velocity_info)
-            bunit += '•km/s';
+    if (moment_map == 'velocity' || moment_map == 'dispersion') {
+        bunit = "[km/s]";
+    } else {
+        if (fitsData.BUNIT != '') {
+            bunit = fitsData.BUNIT.trim();
 
-        bunit = "[" + bunit + "]";
+            if (fitsData.depth > 1 && has_velocity_info)
+                bunit += '•km/s';
+
+            bunit = "[" + bunit + "]";
+        }
     }
 
     group.append("text")
@@ -22182,6 +22396,10 @@ async function mainRenderer() {
         video_fps_control = localStorage.getItem("video_fps_control");
 
     composite_view = (parseInt(votable.getAttribute('data-composite')) == 1) ? true : false;
+    if (composite_view && window.location.search.indexOf('fugin') > 0)
+        moment_map = "mean";
+    else if (composite_view && moment_map != "mean" && moment_map != "integrated")
+        moment_map = "integrated";
     // composite_view = false; // an override during development
     console.log("composite view:", composite_view);
 
@@ -22389,7 +22607,8 @@ async function mainRenderer() {
 
         plane_count = 1; // by default there is only one intensity plane
         previous_plane = 1;
-        polarisation = null; // by default there is no polarisation information
+        polarisation = null; // by default there is no polarisation information         
+        previous_colourmap = null; // used by higher moments
 
         va_count = parseInt(votable.getAttribute('data-va_count'));
         datasetId = votable.getAttribute('data-datasetId');//make it a global variable

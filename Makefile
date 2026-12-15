@@ -118,7 +118,7 @@ ZFP_SRC := $(wildcard $(ZFP)/src/*.c)
 # src/wavelet.f90
 # src/lz4.f90
 # src/ipp.c src/psrs_sort.c src/http.c src/hash_table.c src/json.c src/json_write.c src/m_mrgrnk.f90 src/mod_sort.f90 src/wavelet.f90 src/fixed_array.f90 src/fixed_array2.f90 src/zfp_array.f90 src/histogram.c src/classifier.f90 src/fits_omp.f90 src/net.f90 src/main.f90
-SRC = $(ZFP_SRC) src/webql.ispc src/microtar.c src/microws.c src/compress.c src/bunzip.c src/zpipe.c src/junzip.c src/unzip.c src/my_threads.c src/cpu.c src/json.c src/ini.c src/mjson.c src/histogram.c src/hash_table.c src/json_write.c src/cluster.c src/http.c src/ws.c src/ring_buffer.c src/lttb.f90 src/fixed_array.f90 src/lz4.f90 src/classifier.f90 src/quantile.f90 src/unix_pthread.f90 src/peaks.f90 src/peaks_implementation.f90 src/risk.f90 src/mt19937-64.f90 src/differential_evolution.f90 src/fits.f90 src/main.c
+SRC = $(ZFP_SRC) src/webql.ispc src/microtar.c src/microhttpd_ws_compat.c src/microws.c src/compress.c src/bunzip.c src/zpipe.c src/junzip.c src/unzip.c src/my_threads.c src/cpu.c src/json.c src/ini.c src/mjson.c src/histogram.c src/hash_table.c src/json_write.c src/cluster.c src/http.c src/ws.c src/ring_buffer.c src/lttb.f90 src/fixed_array.f90 src/lz4.f90 src/classifier.f90 src/quantile.f90 src/unix_pthread.f90 src/peaks.f90 src/peaks_implementation.f90 src/risk.f90 src/mt19937-64.f90 src/differential_evolution.f90 src/fits.f90 src/main.c
 # src/starlink.c src/ast.f90
 # src/UStorage.f90 src/List.f90 # does not compile
 
@@ -151,7 +151,10 @@ ifeq ($(CC),icx)
 endif
 
 # `pkg-config --cflags libavif` `pkg-config --cflags libjpeg`
-INC = `pkg-config --cflags glib-2.0` `pkg-config --cflags libmicrohttpd` `pkg-config --cflags libcurl` `pkg-config --cflags liblz4` `pkg-config --cflags cfitsio` `pkg-config --cflags wcslib` `pkg-config --cflags x265` `pkg-config --cflags libczmq` `pkg-config --cflags libpq` -I./$(ZFP)/include -I./$(ZFP)/src
+# FITSWEBQLSE can compile against vanilla libmicrohttpd using the bundled compatibility layer.
+MICROHTTPD_INC = `pkg-config --cflags libmicrohttpd`
+MICROHTTPD_LIBS = `pkg-config --libs libmicrohttpd`
+INC = `pkg-config --cflags glib-2.0` $(MICROHTTPD_INC) `pkg-config --cflags libcurl` `pkg-config --cflags liblz4` `pkg-config --cflags cfitsio` `pkg-config --cflags wcslib` `pkg-config --cflags x265` `pkg-config --cflags libczmq` `pkg-config --cflags libpq` -I./$(ZFP)/include -I./$(ZFP)/src -Isrc
 
 ifneq ($(UNAME_S),Darwin)
 	INC += `pkg-config --cflags libcpuid`
@@ -172,7 +175,7 @@ ifneq ($(SHARE),)
 endif
 
 # `pkg-config --libs libavif` `pkg-config --libs libjpeg`
-LIBS = -L/usr/local/lib `pkg-config --libs glib-2.0` `pkg-config --libs libmicrohttpd` -lmicrohttpd_ws `pkg-config --libs liblz4` `pkg-config --libs cfitsio` `pkg-config --libs wcslib` -lsqlite3 `pkg-config --libs libcurl` -lz -lbz2 -pthread `pkg-config --libs libzmq` `pkg-config --libs libczmq` `pkg-config --libs x265` `pkg-config --libs libpq` `ast_link` `pkg-config --libs openssl`
+LIBS = `pkg-config --libs glib-2.0` $(MICROHTTPD_LIBS) `pkg-config --libs liblz4` `pkg-config --libs cfitsio` `pkg-config --libs wcslib` -lsqlite3 `pkg-config --libs libcurl` -lz -lbz2 -pthread `pkg-config --libs libzmq` `pkg-config --libs libczmq` `pkg-config --libs x265` `pkg-config --libs libpq` `ast_link` `pkg-config --libs openssl`
 #-ltar
 
 ifneq ($(UNAME_S),Darwin)
@@ -191,73 +194,130 @@ ifeq ($(CC),icx)
 endif
 
 ifeq ($(UNAME_S),Darwin)
-	# INC += -I/usr/local/include -I/usr/local/opt/openssl/include -I/usr/local/opt/curl/include
-	# LIBS += -L/usr/local/opt/openssl/lib -L/usr/local/opt/curl/lib -lcurl
-	#MOD += `pkg-config --cflags json-fortran`	
+	INC += -I/usr/local/include
+	LIBS += -L/usr/local/lib
 
-	INC += -I${HOMEBREW_PREFIX}/opt/libpq/include -I${HOMEBREW_PREFIX}/opt/bzip2/include
-	# -I${HOMEBREW_PREFIX}/opt/libtar/include
-	LIBS += -L${HOMEBREW_PREFIX}/opt/libpq/lib -L${HOMEBREW_PREFIX}/opt/bzip2/lib -L${HOMEBREW_PREFIX}/opt/gperftools/lib
-	# -L${HOMEBREW_PREFIX}/opt/libtar/lib
+	ifeq ($(UNAME_M),arm64)
+		# INC += -I/usr/local/include -I/usr/local/opt/openssl/include -I/usr/local/opt/curl/include
+		# LIBS += -L/usr/local/opt/openssl/lib -L/usr/local/opt/curl/lib -lcurl
+		#MOD += `pkg-config --cflags json-fortran`	
 
-	CC = ${HOMEBREW_PREFIX}/opt/gcc/bin/gcc-16
-	FORT = ${HOMEBREW_PREFIX}/opt/gcc/bin/gfortran-16
-	FLAGS = -march=native -Ofast -flto -fPIC -fno-finite-math-only -funroll-loops -ftree-vectorize -fopenmp	
-	# -mcmodel=large results in "error: invalid variant 'BLEAH'"
-	# Apple Silicon: -march=native conflicts between macOS-arm64 and macOS-x86_64 with Intel oneAPI
-	CFLAGS := $(FLAGS) -flax-vector-conversions
-	# CFLAGS += -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free
-	FLAGS := $(FLAGS) -std=f2018 -fall-intrinsics
+		INC += -I${HOMEBREW_PREFIX}/opt/libpq/include -I${HOMEBREW_PREFIX}/opt/bzip2/include
+		# -I${HOMEBREW_PREFIX}/opt/libtar/include
+		LIBS += -L${HOMEBREW_PREFIX}/opt/libpq/lib -L${HOMEBREW_PREFIX}/opt/bzip2/lib -L${HOMEBREW_PREFIX}/opt/gperftools/lib
+		# -L${HOMEBREW_PREFIX}/opt/libtar/lib
 
-	# GCC FORTRAN runtime
-	LIBS += -L${HOMEBREW_PREFIX}/opt/gcc/lib/gcc/16 -lgfortran -lm -framework Accelerate
+		CC = ${HOMEBREW_PREFIX}/opt/gcc/bin/gcc-16
+		FORT = ${HOMEBREW_PREFIX}/opt/gcc/bin/gfortran-16
+		FLAGS = -march=native -Ofast -flto -fPIC -fno-finite-math-only -funroll-loops -ftree-vectorize -fopenmp	
+		# -mcmodel=large results in "error: invalid variant 'BLEAH'"
+		# Apple Silicon: -march=native conflicts between macOS-arm64 and macOS-x86_64 with Intel oneAPI
+		CFLAGS := $(FLAGS) -flax-vector-conversions
+		# CFLAGS += -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free
+		FLAGS := $(FLAGS) -std=f2018 -fall-intrinsics
+
+		# GCC FORTRAN runtime
+		LIBS += -L${HOMEBREW_PREFIX}/opt/gcc/lib/gcc/16 -lgfortran -lm -framework Accelerate
 	
-	# disable the use of Intel IPP and MKL on macOS
-	# use the built-in macOS Accelerate instead but only on Apple Silicon (OK, Intel macOS too)
-	IPP =
-	MKL =
+		# disable the use of Intel IPP and MKL on macOS
+		# use the built-in macOS Accelerate instead but only on Apple Silicon (OK, Intel macOS too)
+		IPP =
+		MKL =
 	
-	# double-pump ISPC on Apple Silicon
-	ifeq ($(UNAME_M),arm64)		
+		# double-pump ISPC on Apple Silicon
 		ISPC_TARGET = --target=neon-i32x8
-	else
-		ISPC_TARGET = 
+
+		# try clang for a change; force the use of libgomp instead of libomp (FORTRAN has been compiled with gfortran, flang is immature at the moment)
+		CC = ${HOMEBREW_PREFIX}/opt/llvm/bin/clang
+		##FORT = ${HOMEBREW_PREFIX}/opt/flang/bin/flang-new
+		CFLAGS := -Xpreprocessor -Ofast -flto -fopenmp=libgomp -fno-finite-math-only -Wno-register -funroll-loops -ftree-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-vectorize -flax-vector-conversions -Wl,-no_compact_unwind -Wno-unused-command-line-argument
+		#FLAGS := -Ofast -flto -fopenmp=libomp
+		#-Wno-register -Rpass-missed=loop-vectorize -Rpass=loop-vectorize
+		#-Wl,-no_compact_unwind
+		#-Wno-unused-command-line-argument
+
+		#CFLAGS := -Xpreprocessor -Ofast -flto -fopenmp=libgomp -fno-finite-math-only -Wno-register -funroll-loops -ftree-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-vectorize -flax-vector-conversions -Wl,-no_compact_unwind -Wno-unused-command-line-argument
+		# CFLAGS += -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free
+		## INC += -I${HOMEBREW_PREFIX}/opt/libomp/include
+		## LIBS += -L${HOMEBREW_PREFIX}/opt/llvm/lib -lomp	
+
+		# CC = zig cc
+		# CFLAGS := -Xpreprocessor -Ofast -fopenmp=libgomp -fno-finite-math-only -Wno-register -funroll-loops -ftree-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-vectorize -flax-vector-conversions
+		## -flto -Wl,-no_compact_unwind -Wno-unused-command-line-argument
+		# LIBS += -lgomp
+		## INC += -I${HOMEBREW_PREFIX}/opt/libomp/include
+		## LIBS += -L${HOMEBREW_PREFIX}/opt/libomp/lib -lomp
+
+		ifeq ($(FORT),nagfor)
+			MPI_LINK_FLAGS = $(shell mpifort --showme:link)
+			FLAGS := -target=core2 -O4 -f2018 -kind=byte -openmp -colour $(MPI_LINK_FLAGS)
+		else		
+			FLAGS += -cpp -D__$(OS)__ -fallow-invalid-boz -fmax-stack-var-size=32768		
+		endif
 	endif
 
-	# try clang for a change; force the use of libgomp instead of libomp (FORTRAN has been compiled with gfortran, flang is immature at the moment)
-	CC = ${HOMEBREW_PREFIX}/opt/llvm/bin/clang
-	##FORT = ${HOMEBREW_PREFIX}/opt/flang/bin/flang-new
-	CFLAGS := -Xpreprocessor -Ofast -flto -fopenmp=libgomp -fno-finite-math-only -Wno-register -funroll-loops -ftree-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-vectorize -flax-vector-conversions -Wl,-no_compact_unwind -Wno-unused-command-line-argument
-	#FLAGS := -Ofast -flto -fopenmp=libomp
-	#-Wno-register -Rpass-missed=loop-vectorize -Rpass=loop-vectorize
-	#-Wl,-no_compact_unwind
-	#-Wno-unused-command-line-argument
+	ifeq ($(UNAME_M),x86_64)
+		# INC += -I/usr/local/include -I/usr/local/opt/openssl/include -I/usr/local/opt/curl/include
+		# LIBS += -L/usr/local/opt/openssl/lib -L/usr/local/opt/curl/lib -lcurl
+		#MOD += `pkg-config --cflags json-fortran`	
 
-	#CFLAGS := -Xpreprocessor -Ofast -flto -fopenmp=libgomp -fno-finite-math-only -Wno-register -funroll-loops -ftree-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-vectorize -flax-vector-conversions -Wl,-no_compact_unwind -Wno-unused-command-line-argument
-	# CFLAGS += -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free
-	## INC += -I${HOMEBREW_PREFIX}/opt/libomp/include
-	## LIBS += -L${HOMEBREW_PREFIX}/opt/llvm/lib -lomp	
+		INC += -I/opt/local/include/postgresql18 -I/opt/local/include
+		# -I${HOMEBREW_PREFIX}/opt/libtar/include
+		LIBS += -L/opt/local/lib/postgresql18 -L/opt/local/lib
+		# -L${HOMEBREW_PREFIX}/opt/libtar/lib
 
-	# CC = zig cc
-	# CFLAGS := -Xpreprocessor -Ofast -fopenmp=libgomp -fno-finite-math-only -Wno-register -funroll-loops -ftree-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-vectorize -flax-vector-conversions
-	## -flto -Wl,-no_compact_unwind -Wno-unused-command-line-argument
-	# LIBS += -lgomp
-	## INC += -I${HOMEBREW_PREFIX}/opt/libomp/include
-	## LIBS += -L${HOMEBREW_PREFIX}/opt/libomp/lib -lomp	
+		CC = gcc-mp-15
+		FORT = gfortran-mp-15
+		FLAGS = -march=native -Ofast -flto -fPIC -fno-finite-math-only -funroll-loops -ftree-vectorize -fopenmp	
+		# -mcmodel=large results in "error: invalid variant 'BLEAH'"
+		CFLAGS := $(FLAGS) -flax-vector-conversions
+		# CFLAGS += -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free
+		FLAGS := $(FLAGS) -std=f2018 -fall-intrinsics
 
-	# try Intel compilers for a change! ... compilation (mongoose!?) & linking problems ...
-	# CC = icc
-	# FORT = ifort
-	# FLAGS := -Ofast -xHost -mavx -axAVX -qopt-report=2 -qopenmp -mcmodel=large -shared-intel
-	# CFLAGS := $(FLAGS) -I/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include
-	# icc main.c -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
-	# FLAGS += -heap-arrays 32 -align array64byte -fpp -D__$(OS)__
+		# GCC FORTRAN runtime
+		LIBS += -L/opt/local/lib/gcc15 -Wl,-rpath,/opt/local/lib/libgcc -lgfortran -lm -framework Accelerate
+	
+		# disable the use of Intel IPP and MKL on macOS
+		# use the built-in macOS Accelerate instead but only on Apple Silicon (OK, Intel macOS too)
+		IPP =
+		MKL =
+		ISPC_TARGET =
 
-	ifeq ($(FORT),nagfor)
-		MPI_LINK_FLAGS = $(shell mpifort --showme:link)
-		FLAGS := -target=core2 -O4 -f2018 -kind=byte -openmp -colour $(MPI_LINK_FLAGS)
-	else		
-		FLAGS += -cpp -D__$(OS)__ -fallow-invalid-boz -fmax-stack-var-size=32768		
+		# try clang for a change; force the use of libgomp instead of libomp (FORTRAN has been compiled with gfortran, flang is immature at the moment)
+		CC = clang-mp-23
+		##FORT = ${HOMEBREW_PREFIX}/opt/flang/bin/flang-new
+		CFLAGS := -Xpreprocessor -Ofast -flto -fopenmp=libgomp -fno-finite-math-only -Wno-register -funroll-loops -ftree-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-vectorize -flax-vector-conversions -Wl,-no_compact_unwind -Wno-unused-command-line-argument
+		#FLAGS := -Ofast -flto -fopenmp=libomp
+		#-Wno-register -Rpass-missed=loop-vectorize -Rpass=loop-vectorize
+		#-Wl,-no_compact_unwind
+		#-Wno-unused-command-line-argument
+
+		#CFLAGS := -Xpreprocessor -Ofast -flto -fopenmp=libgomp -fno-finite-math-only -Wno-register -funroll-loops -ftree-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-vectorize -flax-vector-conversions -Wl,-no_compact_unwind -Wno-unused-command-line-argument
+		# CFLAGS += -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free
+		## INC += -I${HOMEBREW_PREFIX}/opt/libomp/include
+		## LIBS += -L${HOMEBREW_PREFIX}/opt/llvm/lib -lomp
+
+		# CC = zig cc
+		# CFLAGS := -Xpreprocessor -Ofast -fopenmp=libgomp -fno-finite-math-only -Wno-register -funroll-loops -ftree-vectorize -Rpass-missed=loop-vectorize -Rpass=loop-vectorize -flax-vector-conversions
+		## -flto -Wl,-no_compact_unwind -Wno-unused-command-line-argument
+		# LIBS += -lgomp
+		## INC += -I${HOMEBREW_PREFIX}/opt/libomp/include
+		## LIBS += -L${HOMEBREW_PREFIX}/opt/libomp/lib -lomp	
+
+		# try Intel compilers for a change! ... compilation (mongoose!?) & linking problems ...
+		# CC = icc
+		# FORT = ifort
+		# FLAGS := -Ofast -xHost -mavx -axAVX -qopt-report=2 -qopenmp -mcmodel=large -shared-intel
+		# CFLAGS := $(FLAGS) -I/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include
+		# icc main.c -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+		# FLAGS += -heap-arrays 32 -align array64byte -fpp -D__$(OS)__
+
+		ifeq ($(FORT),nagfor)
+			MPI_LINK_FLAGS = $(shell mpifort --showme:link)
+			FLAGS := -target=core2 -O4 -f2018 -kind=byte -openmp -colour $(MPI_LINK_FLAGS)
+		else		
+			FLAGS += -cpp -D__$(OS)__ -fallow-invalid-boz -fmax-stack-var-size=32768		
+		endif
 	endif
 endif
 
@@ -292,8 +352,9 @@ endif
 # include dependencies (all .d files)
 -include $(DEP)
 
+# the <balanced> fast mode preserves handling of NaN / Inf values, unlike the <aggressive> mode which ignores them, leading to incorrect results
 %.o: %.ispc
-	ispc -g -O3 $(ISPC_TARGET)  --pic --opt=fast-math --addressing=64 -o $@ -h $(subst .o,.h,$@) $<
+	ispc -g -O3 $(ISPC_TARGET)  --pic --opt=fast-math:balanced --addressing=64 -o $@ -h $(subst .o,.h,$@) $<
 
 %.o: %.c
 	$(CC) $(CFLAGS) $(DEF) $(INC) -MMD -o $@ -c $<
@@ -349,11 +410,11 @@ block128:
 	$(FORT) $(FLAGS) src/wavelet.f90 tests/zfp_block_128.f90 -o zfp_block_128 $(LIBS)
 
 fixed:
-	ispc -g -O3 --pic --opt=fast-math --addressing=32 tests/fixed.ispc -o tests/fixed.o
+	ispc -g -O3 --pic --opt=fast-math:balanced --addressing=32 tests/fixed.ispc -o tests/fixed.o
 	$(FORT) $(FLAGS) tests/test_fixed_array.f90 tests/fixed.o -o test_fixed_array $(LIBS)
 
 encode:
-	ispc -g -O3 --pic --opt=fast-math --addressing=32 src/webql.ispc -o src/zfp.o -h tests/webql.h
+	ispc -g -O3 --pic --opt=fast-math:balanced --addressing=32 src/webql.ispc -o src/zfp.o -h tests/webql.h
 	$(CC) $(CFLAGS) tests/zfp_encode.c src/zfp.o -o zfp_encode -lm
 #icc -O0 tests/zfp_encode.c -o zfp_encode -lm
 
