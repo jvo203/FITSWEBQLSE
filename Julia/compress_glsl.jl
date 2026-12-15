@@ -2,14 +2,14 @@ using JSON
 using CodecLz4
 using CodecBzip2
 
-shaders = ["vertex-shader.vert", "legend-vertex-shader.vert", "rgba-shader.frag", "common-shader.frag", "legend-common-shader.frag", "ratio-shader.frag", "ratio-composite-shader.frag", "logistic-shader.frag", "logistic-composite-shader.frag", "square-shader.frag", "square-composite-shader.frag", "legacy-shader.frag", "legacy-composite-shader.frag", "linear-shader.frag", "linear-composite-shader.frag", "composite-shader.frag", "greyscale-shader.frag", "negative-shader.frag", "amber-shader.frag", "red-shader.frag", "green-shader.frag", "blue-shader.frag", "hot-shader.frag", "rainbow-shader.frag", "parula-shader.frag", "inferno-shader.frag", "magma-shader.frag", "plasma-shader.frag", "viridis-shader.frag", "cubehelix-shader.frag", "jet-shader.frag", "haxby-shader.frag"]
+shaders = ["vertex-shader.vert", "legend-vertex-shader.vert", "rgba-shader.frag", "common-shader.frag", "legend-common-shader.frag", "ratio-shader.frag", "ratio-composite-shader.frag", "z-score-shader.frag", "z-score-composite-shader.frag", "logistic-shader.frag", "logistic-composite-shader.frag", "square-shader.frag", "square-composite-shader.frag", "legacy-shader.frag", "legacy-composite-shader.frag", "linear-shader.frag", "linear-composite-shader.frag", "composite-shader.frag", "greyscale-shader.frag", "negative-shader.frag", "amber-shader.frag", "red-shader.frag", "green-shader.frag", "blue-shader.frag", "hot-shader.frag", "wolfram-shader.frag", "rainbow-shader.frag", "parula-shader.frag", "inferno-shader.frag", "magma-shader.frag", "plasma-shader.frag", "viridis-shader.frag", "cubehelix-shader.frag", "jet-shader.frag", "haxby-shader.frag"]
 println("Compressing shaders:", shaders)
 
 src_dir = "../htdocs/fitswebql/"
 
 # make a JSON array with shader as {"id": id, "shader": shader} where the id is the filename without the extension
-json = JSON.Writer.IOBuffer()
-JSON.Writer.write(json, "[")
+json = IOBuffer()
+write(json, "[")
 for shader in shaders
     id = split(shader, ".")[1]
     println("Processing $shader, id: $id")
@@ -29,13 +29,13 @@ for shader in shaders
     dict = Dict("id" => id, "shader" => src)
 
     # write the Dict as JSON
-    JSON.Writer.write(json, JSON.json(dict))
+    write(json, JSON.json(dict))
 
     if shader != shaders[end]
-        JSON.Writer.write(json, ",")
+        write(json, ",")
     end
 end
-JSON.Writer.write(json, "]")
+write(json, "]")
 
 json = take!(json)
 compressed = lz4_hc_compress(json)
