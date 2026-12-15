@@ -1,3 +1,7 @@
+## [5.3.1] - 2026-12-15
+
+* re-create the compressed GLSL shaders archive
+
 ## [5.3.0] - 2026-12-15
 
 * **new**: added higher moments M1, M2 and M8 (see a menu item _*Preferences*_ / _*moment map*_)
