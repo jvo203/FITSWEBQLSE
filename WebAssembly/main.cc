@@ -54,6 +54,10 @@ static const float math_r[] = {0.260487, 0.230198, 0.392401, 0.964837, 1.0, 0.95
 static const float math_g[] = {0.356, 0.499962, 0.658762, 0.982332, 1.0, 0.957281, 0.790646, 0.558831, 0.42, 0.42};
 static const float math_b[] = {0.891569, 0.848188, 0.797589, 0.98988, 1.0, 0.896269, 0.462837, 0.00695811, 0.0, 0.0};
 
+// HEVC video canvas (RGBA floats)
+static float *canvasBuffer = NULL;
+static size_t canvasLength = 0;
+
 static float *pixelBuffer = NULL;
 static size_t pixelLength = 0;
 
@@ -758,6 +762,7 @@ buffer decompressCompositePVdiagram(int img_width, int img_height, int va_count,
     if (field == NULL)
     {
         printf("[decompressCompositePVdiagram] zfp_field_3d failed!\n");
+        free(pixels);
         return wasmBuffer;
     }
 
@@ -767,6 +772,7 @@ buffer decompressCompositePVdiagram(int img_width, int img_height, int va_count,
     if (zfp == NULL)
     {
         zfp_field_free(field);
+        free(pixels);
         printf("[decompressCompositePVdiagram] zfp_stream_open failed!\n");
         return wasmBuffer;
     }
@@ -798,6 +804,7 @@ buffer decompressCompositePVdiagram(int img_width, int img_height, int va_count,
         printf("[decompressCompositePVdiagram] stream_open failed!\n");
         zfp_field_free(field);
         zfp_stream_close(zfp);
+        free(pixels);
         return wasmBuffer;
     }
 
@@ -923,6 +930,13 @@ int initWcs(int index, unsigned int header, int nkeyrec, int va_count)
             printf("[WCSTools] failed to allocate memory for wcs.\n");
             return -1;
         }
+    }
+
+    // release any previously initialised WCS for this index
+    if (wcs[index - 1] != NULL)
+    {
+        wcsfree(wcs[index - 1]);
+        wcs[index - 1] = NULL;
     }
 
     wcs[index - 1] = wcsinit((const char *)header);

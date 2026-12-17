@@ -5,6 +5,9 @@
 /* set up a WCS structure from a FITS image header */
 struct WorldCoor *wcsinit(const char *);
 
+/* free a WCS structure and its contents */
+void wcsfree(struct WorldCoor *wcs);
+
 void pix2wcs(                       /* Convert pixel coordinates to World Coordinates */
              struct WorldCoor *wcs, /* World coordinate system structure */
              double xpix,           /* Image horizontal coordinate in pixels */

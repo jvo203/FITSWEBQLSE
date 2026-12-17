@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-09.2";
+    return "JS2026-12-17.0";
 }
 
 function uuidv4() {
@@ -580,27 +580,32 @@ function spectrum_smoothing(data, width) {
 
         // 入力バッファをWASMヒープに確保
         const inPtr = WASM._malloc(bytes);
-        WASM.HEAPF32.set(src, inPtr >> 2);
 
-        // C++: buffer spectrum_smoothing(int length, uintptr_t src_ptr, int width)
-        const res = WASM.spectrum_smoothing(n, inPtr, width);
-
-        // embind value_array<buffer> の取り方に両対応
-        const outPtr = (res.ptr !== undefined) ? res.ptr : res[0];
-        const outLen = (res.size !== undefined) ? res.size : res[1];
-
-        // throw an error if the output pointer is null or the length is zero
-        if (outPtr === 0 || outLen === 0) {
-            throw new Error("WASM spectrum_smoothing failed: output pointer is null or length is zero");
+        if (inPtr === 0) {
+            throw new Error("WASM spectrum_smoothing failed: _malloc returned null");
         }
 
-        // 出力をコピーしてJS側へ
-        const out = WASM.HEAPF32.slice(outPtr >> 2, (outPtr >> 2) + outLen);
+        try {
+            WASM.HEAPF32.set(src, inPtr >> 2);
 
-        // 入力のみ解放（出力はC++側の管理バッファ）
-        WASM._free(inPtr);
+            // C++: buffer spectrum_smoothing(int length, uintptr_t src_ptr, int width)
+            const res = WASM.spectrum_smoothing(n, inPtr, width);
 
-        return out;
+            // embind value_array<buffer> の取り方に両対応
+            const outPtr = (res.ptr !== undefined) ? res.ptr : res[0];
+            const outLen = (res.size !== undefined) ? res.size : res[1];
+
+            // throw an error if the output pointer is null or the length is zero
+            if (outPtr === 0 || outLen === 0) {
+                throw new Error("WASM spectrum_smoothing failed: output pointer is null or length is zero");
+            }
+
+            // 出力をコピーしてJS側へ
+            return WASM.HEAPF32.slice(outPtr >> 2, (outPtr >> 2) + outLen);
+        } finally {
+            // 入力のみ解放（出力はC++側の管理バッファ）; also released on errors
+            WASM._free(inPtr);
+        }
     } catch (e) {
         console.log("WASM spectrum_smoothing JavaScript fallback:", e);
 
@@ -7423,7 +7428,9 @@ async function open_websocket_connection(_datasetId, index) {
                             hide_cursor();
                         }
 
-                        if (data.type == "init_video") {
+                        // ignore late 'init_video' replies arriving after the video has ended,
+                        // otherwise the WASM HEVC decoder would be (re-)initialised and never released
+                        if (data.type == "init_video" && streaming) {
                             //console.log(data);
 
                             var width = data.width;
@@ -13048,28 +13055,25 @@ function x_axis_mouseleave() {
         type: "end_video"
     };
 
-    if (videoFrame[0] != null) {
-        if (composite_view) {
-            if (!videoFrame[0].first) {
-                clear_webgl_video_buffers(1);
+    // always end the video on the server and release the WASM decoder,
+    // even if some (or all) 'init_video' replies have not arrived yet;
+    // an individual videoFrame[index] may still be null at this point
+    if (wasm_supported) {
+        const n = composite_view ? 1 : va_count;
+
+        for (let index = 0; index < n; index++) {
+            let frame = videoFrame[index];
+
+            if (frame != null) {
+                if (!frame.first) {
+                    clear_webgl_video_buffers(index + 1);
+                }
+
+                frame.rgba = null;
+                videoFrame[index] = null;
             }
 
-            videoFrame[0].rgba = null;
-            videoFrame[0] = null;
-
-            if (wsConn[0].readyState == 1)
-                wsConn[0].send(JSON.stringify(request));
-
-            video_stack[0] = [];
-        } else for (let index = 0; index < va_count; index++) {
-            if (!videoFrame[index].first) {
-                clear_webgl_video_buffers(index + 1);
-            }
-
-            videoFrame[index].rgba = null;
-            videoFrame[index] = null;
-
-            if (wsConn[index].readyState == 1)
+            if (wsConn[index] != null && wsConn[index].readyState == 1)
                 wsConn[index].send(JSON.stringify(request));
 
             video_stack[index] = [];
