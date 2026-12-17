@@ -1,3 +1,7 @@
+## [5.3.2] - 2026-12-??
+
+* fixed WebAssembly memory not being released at the end of video streaming (_*end_video*_), plus a few small memory leaks
+
 ## [5.3.1] - 2026-12-15
 
 * re-create the compressed GLSL shaders archive
