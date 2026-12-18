@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-18.0";
+    return "JS2026-12-18.1";
 }
 
 function uuidv4() {
@@ -5976,9 +5976,9 @@ function process_hdr_video(index) {
         return;
 
     if (videoFrame[index - 1].first) {
-        // check the first value of rgba for NaN
+        // the WASM canvas is initialised with NaN (hevc_init_frame) and stays NaN until the HEVC decoder outputs its first frame
         if (isNaN(videoFrame[index - 1].rgba[0])) {
-            console.log("process_hdr_video: NaN detected, skipping the frame");
+            console.log("process_hdr_video: waiting for the first decoded frame");
             return;
         }
 
