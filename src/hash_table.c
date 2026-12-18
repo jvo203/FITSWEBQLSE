@@ -442,6 +442,51 @@ void *get_dataset(const char *datasetid)
     return item;
 }
 
+void *acquire_dataset(const char *datasetid)
+{
+    void *item = NULL;
+
+    if (datasetid == NULL)
+        return NULL;
+
+    if (pthread_mutex_lock(&datasets_mtx) == 0)
+    {
+        item = g_hash_table_lookup(datasets, (gconstpointer)datasetid);
+
+        // the garbage collector removes datasets from the table under the same lock,
+        // so a reference taken here cannot race with it
+        if (item != NULL)
+        {
+            increment_refcount(item);
+            update_timestamp(item);
+        }
+
+        pthread_mutex_unlock(&datasets_mtx);
+    }
+    else
+        printf("[C] cannot lock datasets_mtx!\n");
+
+    return item;
+}
+
+void touch_dataset(const char *datasetid)
+{
+    if (datasetid == NULL)
+        return;
+
+    if (pthread_mutex_lock(&datasets_mtx) == 0)
+    {
+        void *item = g_hash_table_lookup(datasets, (gconstpointer)datasetid);
+
+        if (item != NULL)
+            update_timestamp(item);
+
+        pthread_mutex_unlock(&datasets_mtx);
+    }
+    else
+        printf("[C] cannot lock datasets_mtx!\n");
+}
+
 bool dataset_exists(const char *datasetid)
 {
     if (datasetid == NULL)

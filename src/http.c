@@ -3170,7 +3170,8 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (args != NULL)
         {
-            args->item = get_dataset(datasetId);
+            // the worker holds its own reference so that the garbage collector cannot free the dataset under it
+            args->item = acquire_dataset(datasetId);
             args->width = width;
             args->height = height;
             args->precision = precision;
@@ -3183,7 +3184,12 @@ static enum MHD_Result on_http_connection(void *cls,
             if (stat == 0)
                 pthread_detach(tid);
             else
+            {
+                if (args->item != NULL)
+                    free_dataset(args->item); // release the reference
                 close(pipefd[1]);
+                free(args);
+            }
         }
         else
             close(pipefd[1]);
@@ -4096,7 +4102,8 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (args != NULL)
         {
-            args->item = get_dataset(datasetId);
+            // the worker holds its own reference so that the garbage collector cannot free the dataset under it
+            args->item = acquire_dataset(datasetId);
             args->width = width;
             args->height = height;
             args->precision = ZFP_HIGH_PRECISION; // in the future might decide to compress the data
@@ -4110,6 +4117,8 @@ static enum MHD_Result on_http_connection(void *cls,
                 pthread_detach(tid);
             else
             {
+                if (args->item != NULL)
+                    free_dataset(args->item); // release the reference
                 close(pipefd[1]);
                 free(args);
             }
@@ -4855,6 +4864,10 @@ static enum MHD_Result on_http_connection(void *cls,
                 // try to insert a NULL dataset
                 if (insert_if_not_exists(datasetId[i], NULL))
                 {
+                    // the dataset has already been loaded: it is being re-opened, so restart its cache timeout
+                    // (otherwise it could be purged while the new page is still fetching the image)
+                    touch_dataset(datasetId[i]);
+
                     // the dataset has already been loaded
                     if (!is_root_rank)
                     {
@@ -6221,6 +6234,8 @@ void *handle_image_spectrum_request(void *args)
 
     if (params->item == NULL)
     {
+        // the dataset has been removed in the meantime: end the (empty) response
+        close(params->fd);
         free(params);
         pthread_exit(NULL);
     }
@@ -6230,6 +6245,9 @@ void *handle_image_spectrum_request(void *args)
 
     // close the write end of the pipe
     close(params->fd);
+
+    // release the reference taken by acquire_dataset(); frees the dataset if the garbage collector has already removed it
+    free_dataset(params->item);
 
     free(params);
 
@@ -6245,6 +6263,8 @@ void *handle_image_request(void *args)
 
     if (params->item == NULL)
     {
+        // the dataset has been removed in the meantime: end the (empty) response
+        close(params->fd);
         free(params);
         pthread_exit(NULL);
     }
@@ -6254,6 +6274,9 @@ void *handle_image_request(void *args)
 
     // close the write end of the pipe
     close(params->fd);
+
+    // release the reference taken by acquire_dataset(); frees the dataset if the garbage collector has already removed it
+    free_dataset(params->item);
 
     free(params);
 

@@ -21,6 +21,11 @@ void insert_dataset(const char *datasetid, int len, void *item);
 bool insert_if_not_exists(const char *datasetid, void *item);
 bool dataset_exists(const char *datasetid);
 void *get_dataset(const char *datasetid);
+// look a dataset up and take a reference to it in one step (under the table lock), refreshing its timestamp;
+// release the reference with free_dataset() once done: until then the garbage collector cannot free it
+void *acquire_dataset(const char *datasetid);
+// refresh a dataset's timestamp (if it is in the table and loaded) so that it is not purged right after being re-requested
+void touch_dataset(const char *datasetid);
 int mkcache(const char *dir);
 void rmcache(const char *dir);
 
@@ -36,6 +41,7 @@ int write_array(const char *file, void *src, size_t frame_size);
 
 // Fortran callbacks
 extern void increment_refcount(void *ptr);
+extern void update_timestamp(void *ptr);
 extern void delete_dataset(void *ptr, char *dir, size_t len, int threshold);
 extern int dataset_timeout(void *ptr, int timeout);
 extern void get_channel_range_C(void *ptr, int progress, int *startindex, int *endindex, int *status);

@@ -2665,7 +2665,9 @@ on_ws_connection(void *cls,
 
                     while ((token = strtok_r(rest, ";", &rest)) != NULL)
                     {
-                        void *item = get_dataset(token);
+                        // look up and take the session's reference in one step, so that the garbage collector cannot
+                        // free the dataset in between (released with free_dataset() when the session ends)
+                        void *item = acquire_dataset(token);
 
                         if (session->items == NULL)
                         {
@@ -2680,12 +2682,7 @@ on_ws_connection(void *cls,
 
                         session->items[session->va_count++] = item;
 
-                        if (item != NULL)
-                        {
-                            // increment the reference count
-                            increment_refcount(item);
-                        }
-                        else
+                        if (item == NULL)
                             is_valid = 0;
                     }
 
