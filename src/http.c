@@ -120,13 +120,13 @@ void uuid_from_url(const char *input, char *uuid_str)
     uuid_unparse_lower_evp(uuid, uuid_str);
 }
 
-inline const char *denull(const char *str)
+static inline const char *denull(const char *str)
 {
     if (str != NULL)
         return str;
     else
         return "\"\"";
-};
+}
 
 // HTML server
 struct MHD_Daemon *http_server = NULL;
@@ -1028,6 +1028,48 @@ default_download_handler:
     return parse2file(ptr, size, nmemb, user);
 }
 
+// abandon parsing a download stream: flag the dataset as failed and release the parse buffer
+// returns 0, which makes cURL abort a direct download; later calls (e.g. from the decompression
+// thread, which ignores the return value) see stream->buffer == NULL and stop parsing
+static size_t parse2file_fail(struct FITSDownloadStream *stream, const char *reason)
+{
+    printf("[C] parse2file(%s): %s, aborting.\n", denull(stream->datasetid), reason);
+
+    void *item = get_dataset(stream->datasetid);
+
+    if (item != NULL)
+        set_error_status_C(item, true);
+
+    free(stream->buffer);
+    stream->buffer = NULL;
+    stream->buffer_size = 0;
+    stream->running_size = 0;
+    stream->cursor = 0;
+
+    return 0;
+}
+
+// check the header values parsed by scan_fits_header() before they are used for sizes and allocations
+static bool valid_fits_dimensions(struct FITSDownloadStream *stream)
+{
+    // only up to 4 axes are supported by the streaming parser (naxes[4])
+    if (stream->naxis < 1 || stream->naxis > 4)
+        return false;
+
+    if (!(stream->bitpix == 8 || stream->bitpix == 16 || stream->bitpix == 32 || stream->bitpix == 64 || stream->bitpix == -32 || stream->bitpix == -64))
+        return false;
+
+    for (int ii = 0; ii < stream->naxis; ii++)
+        if (stream->naxes[ii] < 1)
+            return false;
+
+    // axes beyond NAXIS do not exist, ignore any stray NAXISn keywords
+    for (int ii = stream->naxis; ii < 4; ii++)
+        stream->naxes[ii] = 1;
+
+    return true;
+}
+
 // cURL FITS-parsing download handler
 static size_t parse2file(void *ptr, size_t size, size_t nmemb, void *user)
 {
@@ -1059,20 +1101,29 @@ static size_t parse2file(void *ptr, size_t size, size_t nmemb, void *user)
         return realsize;
     }
 
-    size_t new_size = stream->running_size + realsize;
+    size_t new_size;
 
-    // resize the buffer if needed
+    if (__builtin_add_overflow(stream->running_size, realsize, &new_size))
+        return parse2file_fail(stream, "buffer size overflow");
+
+    // resize the buffer if needed (keep doubling until the new data fits)
     if (new_size > stream->buffer_size)
     {
-        stream->buffer_size *= 2;
-        stream->buffer = (char *)realloc(stream->buffer, stream->buffer_size);
-    };
+        size_t new_capacity = stream->buffer_size > 0 ? stream->buffer_size : FITS_CHUNK_LENGTH;
 
-    if (stream->buffer == NULL)
-    {
-        printf("[C] parse2file returns %zu bytes.\n", realsize);
-        return realsize;
-    }
+        while (new_capacity < new_size)
+            if (__builtin_mul_overflow(new_capacity, (size_t)2, &new_capacity))
+                return parse2file_fail(stream, "buffer size overflow");
+
+        char *new_buffer = (char *)realloc(stream->buffer, new_capacity);
+
+        // on failure the old buffer is still valid and is released by parse2file_fail()
+        if (new_buffer == NULL)
+            return parse2file_fail(stream, "cannot grow the buffer");
+
+        stream->buffer = new_buffer;
+        stream->buffer_size = new_capacity;
+    };
 
     // append the data to the buffer
     memcpy(stream->buffer + stream->running_size, ptr, realsize);
@@ -1262,9 +1313,25 @@ static size_t parse2file(void *ptr, size_t size, size_t nmemb, void *user)
                 pthread_detach(tid);
 
             // pass the whole data to the decompression thread
-            char *buffer = stream->buffer + stream->cursor;
+            //
+            // once the first byte reaches the pipe, decompress_read() starts calling parse2file(), which
+            // appends to (and may realloc/free) stream->buffer on its own thread; so take the pending
+            // compressed bytes out of stream->buffer first and only touch the private copy from here on
             size_t buffer_size = stream->running_size - stream->cursor;
-            size_t written = chunked_write_with_chunk(stream->comp_in[1], (const char *)buffer, buffer_size, 1024);
+            char *buffer = (char *)malloc(buffer_size > 0 ? buffer_size : 1);
+
+            if (buffer != NULL)
+            {
+                memcpy(buffer, stream->buffer + stream->cursor, buffer_size);
+
+                // stream->buffer now only holds decompressed data (none yet)
+                stream->running_size = 0;
+                stream->cursor = 0;
+            }
+
+            size_t written = buffer != NULL ? chunked_write_with_chunk(stream->comp_in[1], (const char *)buffer, buffer_size, 1024) : 0;
+
+            free(buffer);
 
             if (written != buffer_size)
             {
@@ -1292,14 +1359,7 @@ static size_t parse2file(void *ptr, size_t size, size_t nmemb, void *user)
                 return 0;
             }
 
-            // move the cursor forward
-            stream->cursor += written;
-
-            // and then move remove the stream->cursor bytes from the head of the buffer
-            memmove(stream->buffer, stream->buffer + stream->cursor, stream->running_size - stream->cursor);
-            stream->running_size -= stream->cursor;
-            stream->cursor = 0;
-
+            // the compressed bytes have already been taken out of stream->buffer above
             return written;
         }
         else
@@ -1319,6 +1379,13 @@ static size_t parse2file(void *ptr, size_t size, size_t nmemb, void *user)
 
             if (end && stream->naxis > 0)
             {
+                // the header values come from a remote file: validate them before any size arithmetic
+                if (!valid_fits_dimensions(stream))
+                {
+                    printf("[C] unsupported FITS header: NAXIS = %d, BITPIX = %d, NAXIS1..4 = %d, %d, %d, %d.\n", stream->naxis, stream->bitpix, stream->naxes[0], stream->naxes[1], stream->naxes[2], stream->naxes[3]);
+                    return parse2file_fail(stream, "invalid FITS dimensions");
+                }
+
                 stream->hdrEnd = true;
 
                 // print the header string from 0 to cursor, passing the string length to printf
@@ -1327,20 +1394,27 @@ static size_t parse2file(void *ptr, size_t size, size_t nmemb, void *user)
                 size_t total_size = 1;
 
                 for (int ii = 0; ii < stream->naxis; ii++)
-                    total_size *= stream->naxes[ii];
+                    if (__builtin_mul_overflow(total_size, (size_t)stream->naxes[ii], &total_size))
+                        return parse2file_fail(stream, "FITS data size overflow");
 
-                total_size *= abs(stream->bitpix) / 8;
+                if (__builtin_mul_overflow(total_size, (size_t)(abs(stream->bitpix) / 8), &total_size))
+                    return parse2file_fail(stream, "FITS data size overflow");
+
+                // leave room for the rounding up and the header size below
+                if (total_size > SIZE_MAX / 2)
+                    return parse2file_fail(stream, "FITS data size overflow");
 
                 // make total_size a multiple of FITS_CHUNK_LENGTH
                 if (total_size > 0)
                     total_size = FITS_CHUNK_LENGTH * ((total_size - 1) / FITS_CHUNK_LENGTH + 1);
 
                 // finally add the header size
-                total_size += stream->cursor;
+                if (__builtin_add_overflow(total_size, stream->cursor, &total_size))
+                    return parse2file_fail(stream, "FITS data size overflow");
 
                 printf("[C] FITS TOTAL SIZE:\t%zu bytes\n", total_size);
 
-                fitsfile *fptr; /* pointer to the FITS file, defined in fitsio.h */
+                fitsfile *fptr = NULL; /* pointer to the FITS file, defined in fitsio.h */
                 int status = 0;
                 int unit = 0; // FORTRAN unit number
 
@@ -1349,6 +1423,9 @@ static size_t parse2file(void *ptr, size_t size, size_t nmemb, void *user)
                 {
                     printf("[C] fits_open_file failed(%s) with status %d.\n", stream->fname, status);
                     printerror(status);
+
+                    // <fptr> is not valid, the header cannot be passed to FORTRAN
+                    return parse2file_fail(stream, "cannot open the in-memory FITS header");
                 }
 
                 // get the FORTRAN unit number
@@ -1376,10 +1453,20 @@ static size_t parse2file(void *ptr, size_t size, size_t nmemb, void *user)
                 stream->running_size -= stream->cursor;
                 stream->cursor = 0;
 
-                stream->pixels_per_frame = stream->naxes[0] * stream->naxes[1];
+                // naxes[] have been validated (>= 1, each fits an int), so this product cannot overflow a 64-bit size_t
+                stream->pixels_per_frame = (size_t)stream->naxes[0] * (size_t)stream->naxes[1];
+
+                size_t no_pixels;
+                if (__builtin_mul_overflow(stream->pixels_per_frame, (size_t)MAX(stream->naxes[3], 1), &no_pixels))
+                    return parse2file_fail(stream, "FITS frame size overflow");
+
                 stream->data = (float *)calloc(stream->pixels_per_frame, sizeof(float));
-                stream->pixels = (float *)calloc(stream->pixels_per_frame * MAX(stream->naxes[3], 1), sizeof(float));
+                stream->pixels = (float *)calloc(no_pixels, sizeof(float));
                 stream->mask = (bool *)calloc(stream->pixels_per_frame, sizeof(bool));
+
+                // any partial allocations are released at the end of handle_url_download()
+                if (stream->data == NULL || stream->pixels == NULL || stream->mask == NULL)
+                    return parse2file_fail(stream, "cannot allocate the frame buffers");
 
                 for (size_t ii = 0; ii < stream->pixels_per_frame; ii++)
                 {
