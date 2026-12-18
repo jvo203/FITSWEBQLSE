@@ -1719,6 +1719,18 @@ static void *handle_url_download(void *arg)
         {
             curl_easy_setopt(curl, CURLOPT_URL, url);
             curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+
+            // the URL comes from the client: only allow http(s), also for redirects
+            // (no file://, ftp://, gopher://, dict://, smb:// etc. reaching local files or internal services)
+#if LIBCURL_VERSION_NUM >= 0x075500 // 7.85.0
+            curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
+            curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+#else
+            curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+            curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+#endif
+            curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
+
             curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, parse2stream);
 
             /* disable progress meter, set to 0L to enable it */
