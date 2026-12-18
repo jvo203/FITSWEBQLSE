@@ -4862,12 +4862,9 @@ static enum MHD_Result on_http_connection(void *cls,
             for (i = 0; i < va_count; i++)
             {
                 // try to insert a NULL dataset
+                // (an existing dataset has its cache timeout restarted, so that it is not purged while the page loads)
                 if (insert_if_not_exists(datasetId[i], NULL))
                 {
-                    // the dataset has already been loaded: it is being re-opened, so restart its cache timeout
-                    // (otherwise it could be purged while the new page is still fetching the image)
-                    touch_dataset(datasetId[i]);
-
                     // the dataset has already been loaded
                     if (!is_root_rank)
                     {

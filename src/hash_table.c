@@ -417,7 +417,16 @@ bool insert_if_not_exists(const char *datasetid, void *item)
         g_hash_table_replace(datasets, (gpointer)strdup(datasetid), item);
     }
     else
+    {
         exists = true;
+
+        // the dataset is being re-requested: restart its cache timeout under the same lock, so that
+        // the garbage collector (which re-checks the timeout under datasets_mtx) cannot purge it in between
+        void *existing = g_hash_table_lookup(datasets, (gconstpointer)datasetid);
+
+        if (existing != NULL)
+            update_timestamp(existing);
+    }
 
     pthread_mutex_unlock(&datasets_mtx);
 
@@ -467,24 +476,6 @@ void *acquire_dataset(const char *datasetid)
         printf("[C] cannot lock datasets_mtx!\n");
 
     return item;
-}
-
-void touch_dataset(const char *datasetid)
-{
-    if (datasetid == NULL)
-        return;
-
-    if (pthread_mutex_lock(&datasets_mtx) == 0)
-    {
-        void *item = g_hash_table_lookup(datasets, (gconstpointer)datasetid);
-
-        if (item != NULL)
-            update_timestamp(item);
-
-        pthread_mutex_unlock(&datasets_mtx);
-    }
-    else
-        printf("[C] cannot lock datasets_mtx!\n");
 }
 
 bool dataset_exists(const char *datasetid)

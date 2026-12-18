@@ -18,14 +18,13 @@ void *delete_hash_data(void *arg);
 void *delete_hash_data_no_timeout(void *arg);
 void garbage_collect_hash_data(gpointer id, gpointer item, gpointer userdata);
 void insert_dataset(const char *datasetid, int len, void *item);
+// returns true if the dataset is already in the table, restarting its cache timeout (under the table lock)
 bool insert_if_not_exists(const char *datasetid, void *item);
 bool dataset_exists(const char *datasetid);
 void *get_dataset(const char *datasetid);
 // look a dataset up and take a reference to it in one step (under the table lock), refreshing its timestamp;
 // release the reference with free_dataset() once done: until then the garbage collector cannot free it
 void *acquire_dataset(const char *datasetid);
-// refresh a dataset's timestamp (if it is in the table and loaded) so that it is not purged right after being re-requested
-void touch_dataset(const char *datasetid);
 int mkcache(const char *dir);
 void rmcache(const char *dir);
 
