@@ -1703,7 +1703,7 @@ static void *handle_url_download(void *arg)
 
     /*
     // find the last '/'
-    char *last_slash = strrchr(url, '/');
+    const char *last_slash = strrchr(url, '/');
 
     if (last_slash != NULL)
         strncpy(fname, last_slash + 1, sizeof(fname) - 1); // skip the slash character
@@ -2118,7 +2118,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
     if (strstr(url, "/cluster/") != NULL)
     {
-        char *timestamp = strrchr(url, '/');
+        const char *timestamp = strrchr(url, '/');
 
         if (timestamp != NULL)
         {
@@ -2263,7 +2263,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
     if (strstr(url, "/heartbeat/") != NULL)
     {
-        char *timestamp = strrchr(url, '/');
+        const char *timestamp = strrchr(url, '/');
 
         if (timestamp != NULL)
         {
@@ -2288,7 +2288,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
     if (strstr(url, "/cluster_heartbeat/") != NULL)
     {
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
         {
@@ -2314,7 +2314,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
     if (strstr(url, "/progress/") != NULL)
     {
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
         {
@@ -2467,7 +2467,7 @@ static enum MHD_Result on_http_connection(void *cls,
             offset += (*progress) * (*no_planes) * sizeof(float);
         }
 
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
         {
@@ -3193,7 +3193,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
     if (strstr(url, "/timeout/") != NULL)
     {
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
             datasetId++; // skip the slash character
@@ -3252,7 +3252,7 @@ static enum MHD_Result on_http_connection(void *cls,
         int first, last;
         char *median_str = NULL;
 
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
             datasetId++; // skip the slash character
@@ -3341,7 +3341,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
     if (strstr(url, "/inner/") != NULL)
     {
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
             datasetId++; // skip the slash character
@@ -3427,7 +3427,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
         int *progress = &progress_value;
 
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
             datasetId++; // skip the slash character
@@ -3487,7 +3487,7 @@ static enum MHD_Result on_http_connection(void *cls,
         int pipefd[2];
         pthread_t tid;
 
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
             datasetId++; // skip the slash character
@@ -3714,7 +3714,7 @@ static enum MHD_Result on_http_connection(void *cls,
         int pipefd[2];
         pthread_t tid;
 
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
             datasetId++; // skip the slash character
@@ -3891,7 +3891,7 @@ static enum MHD_Result on_http_connection(void *cls,
         int pipefd[2];
         pthread_t tid;
 
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
             datasetId++; // skip the slash character
@@ -4033,7 +4033,7 @@ static enum MHD_Result on_http_connection(void *cls,
         int pipefd[2];
         pthread_t tid;
 
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
 
         if (datasetId != NULL)
             datasetId++; // skip the slash character
@@ -4133,7 +4133,7 @@ static enum MHD_Result on_http_connection(void *cls,
         int pipefd[2];
         pthread_t tid;
 
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
         if (datasetId == NULL)
             return http_bad_request(connection);
 
@@ -4333,7 +4333,7 @@ static enum MHD_Result on_http_connection(void *cls,
         int pipefd[2];
         pthread_t tid;
 
-        char *datasetId = strrchr(url, '/');
+        const char *datasetId = strrchr(url, '/');
         if (datasetId == NULL)
             return http_bad_request(connection);
 
@@ -4658,7 +4658,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
                 /*
                 // find the last '/'
-                char *last_slash = strrchr(url, '/');
+                const char *last_slash = strrchr(url, '/');
 
                 if (last_slash != NULL)
                     strncpy(fname, last_slash + 1, sizeof(fname) - 1); // skip the slash character
