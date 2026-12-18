@@ -1,6 +1,9 @@
 ## [5.3.2] - 2026-12-??
 
 * fixed WebAssembly memory not being released at the end of video streaming (_*end_video*_), plus a few small memory leaks
+* **security**: fixed a remotely triggerable heap overflow in the _*WebSocket*_ frame parser (oversized frame lengths are now rejected)
+* **security**: fixed an SQL injection in the _*JVO*_ PostgreSQL path lookup (_*db*_ / _*table*_ names are now validated, _*data_id*_ is passed as a query parameter), plus a stack buffer overflow when building the path
+* fixed a double free when a multi-dataset request falls back onto URL downloads
 
 ## [5.3.1] - 2026-12-15
 
