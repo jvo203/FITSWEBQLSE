@@ -1,4 +1,4 @@
-## [5.3.2] - 2026-12-??
+## [5.3.2] - 2026-12-18
 
 * fixed WebAssembly memory not being released at the end of video streaming (_*end_video*_), plus a few small memory leaks
 * **security**: fixed a remotely triggerable heap overflow in the _*WebSocket*_ frame parser (oversized frame lengths are now rejected)
