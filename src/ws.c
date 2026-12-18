@@ -50,6 +50,49 @@ void delete_session_table()
     pthread_mutex_destroy(&sessions_mtx);
 }
 
+// Ask the session's event loops (spectrum, video, P-V) to finish. Each running loop holds a reference
+// to the session and releases it as its very last action, so the session cannot be freed underneath it.
+// The exit flags are set under the condition mutexes so that a loop about to wait cannot miss the wake-up.
+static void stop_session_loops(websocket_session *session)
+{
+    if (session->ws_thread_started)
+    {
+        pthread_mutex_lock(&session->ws_cond_mtx);
+        session->ws_exit = true;
+        pthread_cond_signal(&session->ws_cond);
+        pthread_mutex_unlock(&session->ws_cond_mtx);
+    }
+
+    if (session->video_thread_started)
+    {
+        pthread_mutex_lock(&session->video_cond_mtx);
+        session->video_exit = true;
+        pthread_cond_signal(&session->video_cond);
+        pthread_mutex_unlock(&session->video_cond_mtx);
+    }
+
+    if (session->pv_thread_started)
+    {
+        pthread_mutex_lock(&session->cond_mtx);
+        session->pv_exit = true;
+        pthread_cond_signal(&session->pv_cond);
+        pthread_mutex_unlock(&session->cond_mtx);
+    }
+}
+
+// Reap an event-loop thread. The last session reference may be dropped on one of the loop threads itself
+// (e.g. by FORTRAN releasing a request's session): a thread cannot join itself (EDEADLK), so it detaches instead.
+static void join_session_thread(pthread_t thread, bool started)
+{
+    if (!started)
+        return;
+
+    if (pthread_equal(thread, pthread_self()))
+        pthread_detach(thread);
+    else
+        pthread_join(thread, NULL);
+}
+
 int close_sessions()
 {
     int count = 0;
@@ -97,6 +140,9 @@ int close_sessions()
                 else
                     printf("cannot remove '%s' from the hash table.\n", key);
 
+                // let the event loops finish so that they drop their session references
+                stop_session_loops(session);
+
                 g_atomic_rc_box_release_full(session, (GDestroyNotify)delete_session);
                 session = NULL;
 
@@ -129,6 +175,9 @@ void remove_session(websocket_session *session)
             printf("[C] cannot remove %s from the hash table\n", session->id);
 
         pthread_mutex_unlock(&sessions_mtx);
+
+        // the WebSocket is gone: let the event loops finish so that they drop their session references
+        stop_session_loops(session);
 
         g_atomic_rc_box_release_full(session, (GDestroyNotify)delete_session);
     }
@@ -196,10 +245,12 @@ void delete_session(websocket_session *session)
     pthread_mutex_unlock(&session->vid_mtx);
     pthread_mutex_destroy(&session->vid_mtx);
 
+    // the event loops hold their own session references, so by now they have all left (or are leaving) their loops;
+    // signalling again is harmless and covers sessions that were never removed through remove_session()
+    stop_session_loops(session);
+
     // WS spectrum thread
-    session->ws_exit = true;
-    pthread_cond_signal(&session->ws_cond); // wake up the ws event loop
-    pthread_join(session->ws_thread, NULL); // wait for the ws thread to end (this does not work under valgrind, ret = 35 (EDEADLK))
+    join_session_thread(session->ws_thread, session->ws_thread_started); // wait for the ws thread to end
 
     pthread_cond_destroy(&session->ws_cond);
     pthread_mutex_destroy(&session->ws_cond_mtx);
@@ -217,9 +268,7 @@ void delete_session(websocket_session *session)
     pthread_mutex_destroy(&session->ws_mtx);
 
     // WS video thread
-    session->video_exit = true;
-    pthread_cond_signal(&session->video_cond); // wake up the video event loop
-    pthread_join(session->video_thread, NULL); // wait for the video thread to end
+    join_session_thread(session->video_thread, session->video_thread_started); // wait for the video thread to end
 
     pthread_cond_destroy(&session->video_cond);
     pthread_mutex_destroy(&session->video_cond_mtx);
@@ -249,9 +298,7 @@ void delete_session(websocket_session *session)
     pthread_mutex_destroy(&session->video_mtx);
 
     // WS P-V Diagram thread
-    session->pv_exit = true;
-    pthread_cond_signal(&session->pv_cond); // wake up the pv event loop
-    pthread_join(session->pv_thread, NULL); // wait for the pv thread to end
+    join_session_thread(session->pv_thread, session->pv_thread_started); // wait for the pv thread to end
 
     pthread_cond_destroy(&session->pv_cond);
     pthread_mutex_destroy(&session->cond_mtx);
@@ -374,6 +421,8 @@ void *pv_event_loop(void *arg)
 
     pthread_mutex_unlock(&session->cond_mtx);
 
+    // drop this loop's own reference last: it may be the final one, and the session must not be touched afterwards
+    release_session(session);
     session = NULL;
 
     printf("[C] pv_event_loop terminated.\n");
@@ -444,6 +493,8 @@ void *ws_event_loop(void *arg)
 
     pthread_mutex_unlock(&session->ws_cond_mtx);
 
+    // drop this loop's own reference last: it may be the final one, and the session must not be touched afterwards
+    release_session(session);
     session = NULL;
 
     printf("[C] ws_event_loop terminated.\n");
@@ -522,6 +573,8 @@ void *video_event_loop(void *arg)
 
     pthread_mutex_unlock(&session->video_cond_mtx);
 
+    // drop this loop's own reference last: it may be the final one, and the session must not be touched afterwards
+    release_session(session);
     session = NULL;
 
     printf("[C] video_event_loop terminated.\n");

@@ -109,6 +109,11 @@ typedef struct
     pthread_mutex_t cond_mtx;
     pthread_t pv_thread;
     struct ring_buffer *pv_ring;
+
+    // set once the corresponding event-loop thread has been created (each running loop holds a session reference)
+    bool ws_thread_started;
+    bool video_thread_started;
+    bool pv_thread_started;
 } websocket_session;
 
 void send_all(websocket_session *session, const char *buf, size_t len);

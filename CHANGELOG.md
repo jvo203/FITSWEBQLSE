@@ -14,6 +14,7 @@
 * removed the unused _*math.js*_ library from the page (about 700 KB less to download, and no more "unreachable code after return statement" warnings in Firefox)
 * load _*numeral.js*_ over _*https*_ (avoids the Firefox HSTS upgrade notice)
 * malformed HTTP requests are now answered with _*400 Bad Request*_ instead of _*404 Not Found*_ (the client-side JavaScript treats both the same when fetching the image)
+* fixed a server crash risk (use-after-free) when a WebSocket was closed during a real-time image/spectrum request, e.g. by pressing the browser's back button: the session was freed while its event loop was still using it
 
 ## [5.3.1] - 2026-12-15
 

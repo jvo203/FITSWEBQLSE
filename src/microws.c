@@ -2643,6 +2643,11 @@ on_ws_connection(void *cls,
 
             if (session != NULL)
             {
+                // g_atomic_rc_box_new() does not zero the memory: no event-loop thread exists yet
+                session->ws_thread_started = false;
+                session->video_thread_started = false;
+                session->pv_thread_started = false;
+
                 // datasetId != NULL && sessionId != NULL
                 session->datasetid = strdup(datasetId);
                 session->multi = orig != NULL ? strdup(orig) : NULL;
@@ -2764,10 +2769,16 @@ on_ws_connection(void *cls,
                 pthread_mutex_lock(&session->ws_mtx);
 
                 // launch a ws_thread
-                stat = pthread_create(&session->ws_thread, NULL, ws_event_loop, session);
+                // the event loop holds its own session reference, released when the loop ends
+                stat = pthread_create(&session->ws_thread, NULL, ws_event_loop, g_atomic_rc_box_acquire(session));
 
                 if (stat != 0)
+                {
+                    g_atomic_rc_box_release(session); // the thread never started
                     printf("[C] cannot create a ws_thread!\n");
+                }
+                else
+                    session->ws_thread_started = true;
 
                 session->ws_ring = (struct ring_buffer *)malloc(sizeof(struct ring_buffer));
 
@@ -2785,10 +2796,16 @@ on_ws_connection(void *cls,
                 pthread_mutex_lock(&session->video_mtx);
 
                 // launch a ws_thread
-                stat = pthread_create(&session->video_thread, NULL, video_event_loop, session);
+                // the event loop holds its own session reference, released when the loop ends
+                stat = pthread_create(&session->video_thread, NULL, video_event_loop, g_atomic_rc_box_acquire(session));
 
                 if (stat != 0)
+                {
+                    g_atomic_rc_box_release(session); // the thread never started
                     printf("[C] cannot create a video_thread!\n");
+                }
+                else
+                    session->video_thread_started = true;
 
                 session->video_ring = (struct ring_buffer *)malloc(sizeof(struct ring_buffer));
 
@@ -2806,10 +2823,16 @@ on_ws_connection(void *cls,
                 pthread_mutex_lock(&session->pv_mtx);
 
                 // launch a pv_thread
-                stat = pthread_create(&session->pv_thread, NULL, pv_event_loop, session);
+                // the event loop holds its own session reference, released when the loop ends
+                stat = pthread_create(&session->pv_thread, NULL, pv_event_loop, g_atomic_rc_box_acquire(session));
 
                 if (stat != 0)
+                {
+                    g_atomic_rc_box_release(session); // the thread never started
                     printf("[C] cannot create a pv_thread!\n");
+                }
+                else
+                    session->pv_thread_started = true;
 
                 session->pv_ring = (struct ring_buffer *)malloc(sizeof(struct ring_buffer));
 
