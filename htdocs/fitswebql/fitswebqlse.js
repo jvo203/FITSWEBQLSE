@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-17.0";
+    return "JS2026-12-18.0";
 }
 
 function uuidv4() {
@@ -16743,7 +16743,8 @@ async function fetch_image_spectrum(_datasetId, index, fetch_data, add_timestamp
         url += '&timestamp=' + Date.now();
 
     xmlhttp.onreadystatechange = function () {
-        if (xmlhttp.readyState == 4 && xmlhttp.status == 404) {
+        // 400: the server could not parse the request (it used to answer such requests with 404)
+        if (xmlhttp.readyState == 4 && (xmlhttp.status == 404 || xmlhttp.status == 400)) {
             if (dataset_timeout != -1) {
                 window.clearTimeout(dataset_timeout);
                 dataset_timeout = -1;

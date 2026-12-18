@@ -286,7 +286,7 @@ static enum MHD_Result http_bad_request(struct MHD_Connection *connection)
         //  set plain text response type
         MHD_add_response_header(response, "Content-Type", "text/plain");
 
-        ret = MHD_queue_response(connection, MHD_HTTP_NOT_FOUND, response);
+        ret = MHD_queue_response(connection, MHD_HTTP_BAD_REQUEST, response);
         MHD_destroy_response(response);
         return ret;
     }
