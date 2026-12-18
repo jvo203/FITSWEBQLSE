@@ -768,6 +768,52 @@ static enum MHD_Result get_wcs(struct MHD_Connection *connection, double ra, dou
     return ret;
 }
 
+// a single path component that cannot leave its directory: non-empty, no '/', no ".."
+static bool is_safe_file_name(const char *name)
+{
+    if (name == NULL || name[0] == '\0')
+        return false;
+
+    if (strchr(name, '/') != NULL || strstr(name, "..") != NULL)
+        return false;
+
+    return true;
+}
+
+// a URL prefix such as "/" or "/fitswebql/" or "/alma/fitswebql/": '/'-separated, non-empty segments of
+// [A-Za-z0-9_-] (so no "..", "." or "//"), starting and ending with '/'
+static bool is_plain_url_prefix(const char *prefix)
+{
+    if (prefix == NULL || prefix[0] != '/')
+        return false;
+
+    size_t len = strlen(prefix);
+
+    if (len > 128 || prefix[len - 1] != '/')
+        return false;
+
+    size_t segment = 0; // length of the current segment
+
+    for (size_t i = 1; i < len; i++)
+    {
+        unsigned char ch = (unsigned char)prefix[i];
+
+        if (ch == '/')
+        {
+            if (segment == 0)
+                return false; // an empty segment ("//")
+
+            segment = 0;
+        }
+        else if (isalnum(ch) || ch == '_' || ch == '-')
+            segment++;
+        else
+            return false;
+    }
+
+    return true;
+}
+
 const char *get_filename_ext(const char *filename)
 {
     const char *dot = strrchr(filename, '.');
@@ -4412,6 +4458,15 @@ static enum MHD_Result on_http_connection(void *cls,
             int len = proot - url;
             root = strndup(url, len);
 
+            // the root path becomes a symlink under htdocs/: only accept a plain prefix such as "/fitswebql/"
+            if (!is_plain_url_prefix(root))
+            {
+                printf("[C] rejected an invalid URL root path.\n");
+
+                free(root);
+                return http_bad_request(connection);
+            }
+
             printf("[C] URL root path: %s\n", root);
 
             create_root_path(root);
@@ -4434,11 +4489,30 @@ static enum MHD_Result on_http_connection(void *cls,
         char fname[1024]; // needed by the URL part
         memset(fname, '\0', sizeof(fname));
 
-        if (va_count == 0) // if (options.local)
+        // if (options.local) // disabled so as not to break the URL in a cluster mode, which requires the directory and extension to be passed
         {
             directory = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "dir");
             extension = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "ext");
             char *tmp = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "filename");
+
+            if (!options.local)
+            {
+                // server mode: FITS files only ever come from <FITS_HOME> (or the JVO database), never from a
+                // client-supplied directory; cluster nodes fall back onto their own <FITS_HOME>, which is also
+                // where the root node puts files downloaded via "url="
+                directory = NULL;
+
+                // the extension becomes part of a file path
+                if (extension != NULL && !is_safe_file_name(extension))
+                {
+                    printf("[C] rejected an unsafe file extension.\n");
+
+                    free(root);
+                    g_string_free(uri, TRUE);
+
+                    return http_bad_request(connection);
+                }
+            }
 
             if (directory != NULL)
             {
@@ -4652,6 +4726,31 @@ static enum MHD_Result on_http_connection(void *cls,
                             g_string_append_printf(uri, "ext=%s&", extension);
                     }
                 }
+            }
+        }
+
+        // server mode: the dataset names (filename* / datasetId*) become file names under <FITS_HOME>,
+        // so they must not be able to climb out of it
+        if (!options.local)
+        {
+            bool safe = true;
+
+            for (int i = 0; i < va_count; i++)
+                if (!is_safe_file_name(datasetId[i]))
+                    safe = false;
+
+            if (!safe)
+            {
+                printf("[C] rejected an unsafe dataset name.\n");
+
+                for (int i = 0; i < va_count; i++)
+                    free(datasetId[i]);
+
+                free(datasetId);
+                free(root);
+                g_string_free(uri, TRUE);
+
+                return http_bad_request(connection);
             }
         }
 
@@ -5095,7 +5194,8 @@ static void include_file(GString *str, const char *filename)
 
 void create_root_path(const char *root)
 {
-    if (root == NULL)
+    // "/" would name htdocs/ itself, nothing to link
+    if (root == NULL || strcmp(root, "/") == 0)
         return;
 
 // prepend root by "htdocs/"
@@ -5112,10 +5212,10 @@ void create_root_path(const char *root)
         link[strlen(link) - 1] = '\0';
 
     // check if <link> is not already a symlink
+    // (lstat: stat() would follow the link and report the target directory instead)
     struct stat st;
-    stat(link, &st);
 
-    if (S_ISLNK(st.st_mode))
+    if (lstat(link, &st) == 0 && S_ISLNK(st.st_mode))
     {
         free(link);
         return;

@@ -9,6 +9,8 @@
 * **security**: limited the size of cluster POST requests (_*/range/*_ up to 256 MiB, _*/submit_progress/*_ a single int), freed the buffers of aborted uploads, and fixed a memory leak when these POST-only endpoints were called with GET (now answered with _*405*_)
 * **security**: external FITS downloads (_*url=*_) are restricted to _*http*_ / _*https*_, including redirects (at most 10), so _*file://*_, _*ftp://*_ etc. URLs can no longer reach local files or internal services
 * **security**: directory browsing (_*/get_directory*_) is only available in the local (desktop) version; on a server it now returns _*404*_ instead of listing any directory on the host
+* **security**: in the server version FITS files can no longer be opened from outside _*FITS_HOME*_: a client-supplied _*dir*_ is ignored (cluster nodes use their own _*FITS_HOME*_, as for _*url=*_ downloads), and dataset names / extensions containing _*/*_ or _*..*_ are rejected with _*400*_; the local version is unchanged
+* **security**: the _*FITSWebQL.html*_ URL prefix must be a plain path such as _*/fitswebql/*_; prefixes with _*..*_ (including _*%2e%2e*_) are rejected instead of creating symlinks outside _*htdocs*_, and an existing prefix symlink is now recognised instead of being re-created on every page load
 * removed the unused _*math.js*_ library from the page (about 700 KB less to download, and no more "unreachable code after return statement" warnings in Firefox)
 * load _*numeral.js*_ over _*https*_ (avoids the Firefox HSTS upgrade notice)
 * malformed HTTP requests are now answered with _*400 Bad Request*_ instead of _*404 Not Found*_ (the client-side JavaScript treats both the same when fetching the image)
