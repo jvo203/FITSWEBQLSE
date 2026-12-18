@@ -91,6 +91,10 @@ static double atof2(const char *chars, const int size)
     return result;
 }
 
+// size of the receive buffer in ws_receive_messages(); a frame header takes at least 6 bytes
+#define WS_RECV_BUFFER_SIZE 1024
+#define WS_MAX_FRAME_PAYLOAD (WS_RECV_BUFFER_SIZE - 6)
+
 static size_t ws_receive_frame(unsigned char *frame, size_t *length, int *type)
 {
     unsigned char masks[4];
@@ -113,6 +117,13 @@ static size_t ws_receive_frame(unsigned char *frame, size_t *length, int *type)
     consumed = 0; // assume no data is consumed
     if (frame[0] == (WS_FIN | WS_OPCODE_TEXT_FRAME) || frame[0] == (WS_FIN | WS_OPCODE_BINARY_FRAME) || frame[0] == (WS_FIN | WS_OPCODE_PING_FRAME) || frame[0] == (WS_FIN | WS_OPCODE_PONG_FRAME))
     {
+        // need at least the two fixed header bytes
+        if (*length < 2)
+        {
+            *type = 0; // await more data
+            return 0;
+        }
+
         idx_first_mask = 2;
         mask = frame[1];
         flength = mask & 0x7F;
@@ -121,6 +132,12 @@ static size_t ws_receive_frame(unsigned char *frame, size_t *length, int *type)
         {
             idx_first_mask = 4;
 
+            if (*length < idx_first_mask)
+            {
+                *type = 0; // await more data
+                return 0;
+            }
+
             // the following 2 bytes interpreted as a 16-bit unsigned integer are the data length
             data_length = ((size_t)frame[2] << 8) | (size_t)frame[3];
         }
@@ -128,8 +145,21 @@ static size_t ws_receive_frame(unsigned char *frame, size_t *length, int *type)
         {
             idx_first_mask = 10;
 
+            if (*length < idx_first_mask)
+            {
+                *type = 0; // await more data
+                return 0;
+            }
+
             // the following 8 bytes interpreted as a 64-bit unsigned integer
             // (the most significant bit MUST be 0) are the data length
+            if (frame[2] & 0x80)
+            {
+                printf("[C] ws_receive_frame: invalid 64-bit payload length, closing the connection.\n");
+                *type = WS_OPCODE_CON_CLOSE_FRAME; // protocol error
+                return 0;
+            }
+
             data_length = ((size_t)frame[2] << 56) | ((size_t)frame[3] << 48) | ((size_t)frame[4] << 40) | ((size_t)frame[5] << 32) | ((size_t)frame[6] << 24) | ((size_t)frame[7] << 16) | ((size_t)frame[8] << 8) | (size_t)frame[9];
         }
         else
@@ -143,13 +173,30 @@ static size_t ws_receive_frame(unsigned char *frame, size_t *length, int *type)
 
         idx_first_data = (unsigned char)(idx_first_mask + 4);
 
+        // the mask must be fully available before it is read
+        if (*length < idx_first_data)
+        {
+            *type = 0; // await more data
+            return 0;
+        }
+
+        // a frame that can never fit into the receive buffer is a protocol error
+        // (also guards the arithmetic below against size_t wrap-around)
+        if (data_length > WS_MAX_FRAME_PAYLOAD)
+        {
+            printf("[C] ws_receive_frame: payload length %zu exceeds the limit, closing the connection.\n", data_length);
+            *type = WS_OPCODE_CON_CLOSE_FRAME; // protocol error
+            return 0;
+        }
+
         masks[0] = frame[idx_first_mask + 0];
         masks[1] = frame[idx_first_mask + 1];
         masks[2] = frame[idx_first_mask + 2];
         masks[3] = frame[idx_first_mask + 3];
 
         // return if there is insufficient data to complete the frame
-        if (idx_first_data + data_length > *length)
+        // (written as a subtraction so it cannot overflow; *length >= idx_first_data here)
+        if (data_length > *length - idx_first_data)
         {
             // blank out the type
             *type = 0;
@@ -168,7 +215,10 @@ static size_t ws_receive_frame(unsigned char *frame, size_t *length, int *type)
             frame[j] = '\0';
     }
     else
+    {
         printf("[C] ws_receive_frame: received an unknown frame %02X (%d).\n", frame[0], *type);
+        *type = 0; // nothing has been decoded, do not let the caller act on the raw buffer
+    }
 
     return consumed;
 }
@@ -2133,7 +2183,7 @@ static void *ws_receive_messages(void *cls)
     if (cls == NULL)
         pthread_exit(NULL);
 
-    char buf[1024]; // a buffer for incoming WebSocket messages
+    char buf[WS_RECV_BUFFER_SIZE]; // a buffer for incoming WebSocket messages
     ssize_t got;
     size_t cursor = 0;
     int result;

@@ -183,6 +183,7 @@ extern void update_timestamp(void *ptr);
 
 PGconn *jvo_db_connect(char *db);
 char *get_jvo_path(PGconn *jvo_db, char *db, char *table, char *data_id);
+static bool is_valid_sql_identifier(const char *str);
 
 extern void load_fits_header(char *datasetid, size_t datasetid_len, char *filepath, size_t filepath_len, char *flux, size_t flux_len);
 extern void read_fits_header(void *item, int unit, size_t filesize);
@@ -4635,7 +4636,11 @@ static enum MHD_Result on_http_connection(void *cls,
                             else
                                 snprintf(dataid, sizeof(dataid) - 1, "%s", datasetId[i]);
 
-                            jvo_db = jvo_db_connect(db);
+                            // <db> goes into the libpq connection string, only allow a plain identifier
+                            if (strchr(db, '.') == NULL && is_valid_sql_identifier(db))
+                                jvo_db = jvo_db_connect(db);
+                            else
+                                printf("[C] rejected an invalid db name.\n");
 
                             if (jvo_db != NULL && table != NULL)
                                 path = get_jvo_path(jvo_db, db, table, dataid);
@@ -4723,6 +4728,9 @@ static enum MHD_Result on_http_connection(void *cls,
                     {
                         free(fallback);
                     }
+
+                    // ownership has passed to the download thread (or the URL has been freed)
+                    fallback = NULL;
                 }
                 else
                 {
@@ -4773,6 +4781,10 @@ static enum MHD_Result on_http_connection(void *cls,
                             pthread_detach(tid);
                     }
                 }
+
+                // a fallback URL left over on a non-root node must not leak into the next dataset
+                free(fallback);
+                fallback = NULL;
             }
 
             // directory/extension should not be freed (libmicrohttpd does that)
@@ -9826,10 +9838,51 @@ PGconn *jvo_db_connect(char *db)
     return jvo_db;
 }
 
+// accept only plain SQL identifiers, optionally schema-qualified: [A-Za-z0-9_]+(\.[A-Za-z0-9_]+)?
+static bool is_valid_sql_identifier(const char *str)
+{
+    if (str == NULL || str[0] == '\0')
+        return false;
+
+    size_t len = strlen(str);
+    if (len > 128)
+        return false;
+
+    int dots = 0;
+    for (size_t i = 0; i < len; i++)
+    {
+        unsigned char ch = (unsigned char)str[i];
+
+        if (ch == '.')
+        {
+            // no leading/trailing/double dots, at most one dot
+            if (i == 0 || i == len - 1 || ++dots > 1)
+                return false;
+        }
+        else if (!(isalnum(ch) || ch == '_'))
+            return false;
+    }
+
+    return true;
+}
+
+// append src to dst (a buffer of dst_size bytes); returns false (leaving dst NUL-terminated) on truncation
+static bool append_bounded(char *dst, size_t dst_size, const char *src)
+{
+    size_t used = strnlen(dst, dst_size);
+    size_t n = strlen(src);
+
+    if (used >= dst_size || n >= dst_size - used)
+        return false;
+
+    memcpy(dst + used, src, n + 1);
+    return true;
+}
+
 char *get_jvo_path(PGconn *jvo_db, char *db, char *table, char *data_id)
 {
     char path[1024];
-    char strSQL[1024];
+    char strSQL[256];
 
     int no_rows = 0;
     int no_fields = 0;
@@ -9837,12 +9890,21 @@ char *get_jvo_path(PGconn *jvo_db, char *db, char *table, char *data_id)
     if (jvo_db == NULL || db == NULL || table == NULL || data_id == NULL)
         return NULL;
 
+    // <table> cannot be passed as a query parameter, so it must be a plain identifier
+    if (!is_valid_sql_identifier(table) || strchr(db, '.') != NULL || !is_valid_sql_identifier(db))
+    {
+        printf("[C] get_jvo_path: rejected an invalid db/table name.\n");
+        return NULL;
+    }
+
     memset(path, 0, sizeof(path));
     memset(strSQL, 0, sizeof(strSQL));
 
-    snprintf(strSQL, sizeof(strSQL) - 1, "SELECT path FROM %s WHERE data_id = '%s';", table, data_id);
+    snprintf(strSQL, sizeof(strSQL), "SELECT path FROM %s WHERE data_id = $1;", table);
 
-    PGresult *res = PQexec(jvo_db, strSQL);
+    // pass <data_id> as a bound parameter (no SQL injection)
+    const char *params[1] = {data_id};
+    PGresult *res = PQexecParams(jvo_db, strSQL, 1, NULL, params, NULL, NULL, 0);
 
     if (res != NULL && PQresultStatus(res) == PGRES_TUPLES_OK)
     {
@@ -9850,55 +9912,73 @@ char *get_jvo_path(PGconn *jvo_db, char *db, char *table, char *data_id)
         no_fields = PQnfields(res);
     }
 
+    bool ok = false;
+
     if (no_rows == 1 && no_fields == 1)
     {
         char *pos = strchr(table, '.');
+        int n;
 
         if (pos == NULL)
         {
             if (strncmp(db, "spcam", 5) == 0 || strncmp(db, "moircs", 6) == 0)
-                snprintf(path, sizeof(path) - 1, "%s/subaru/%s/mosaic/", options.db_home, db);
+                n = snprintf(path, sizeof(path), "%s/subaru/%s/mosaic/", options.db_home, db);
             else if (strncmp(db, "hds", 3) == 0)
-                snprintf(path, sizeof(path) - 1, "%s/subaru/%s/", options.db_home, db);
+                n = snprintf(path, sizeof(path), "%s/subaru/%s/", options.db_home, db);
             else
-                snprintf(path, sizeof(path) - 1, "%s/%s/", options.db_home, db);
+                n = snprintf(path, sizeof(path), "%s/%s/", options.db_home, db);
+
+            ok = n >= 0 && (size_t)n < sizeof(path);
         }
         else
         {
-            snprintf(path, sizeof(path) - 1, "%s/%s/", options.db_home, db);
+            n = snprintf(path, sizeof(path), "%s/%s/", options.db_home, db);
+            ok = n >= 0 && (size_t)n < sizeof(path);
 
             bool is_fugin = strncmp(table, "fugin", 5) == 0 ? true : false;
             bool is_coming = strncmp(table, "coming", 6) == 0 ? true : false;
             bool is_sfp = strncmp(table, "sfp", 3) == 0 ? true : false;
 
-            // case-convert a part of table and append it to the path
-            int i = 0;
-            char ch;
+            // case-convert the schema part of <table> and append it to the path
+            size_t used = strlen(path);
+            size_t schema_len = (size_t)(pos - table);
 
-            char *dst = path + strlen(path);
-
-            while (table + i != pos)
+            // room for the schema, a '/' and the terminating NUL
+            if (ok && schema_len + 2 <= sizeof(path) - used)
             {
-                // if the table contains {"fugin","coming","sfp"} use upper case else lower case
-                ch = is_fugin || is_coming || is_sfp ? (char)toupper(table[i]) : (char)tolower(table[i]);
-                memcpy(dst + (i++), &ch, 1);
-            }
+                char *dst = path + used;
 
-            ch = '/';
-            memcpy(dst + i, &ch, 1);
+                for (size_t i = 0; i < schema_len; i++)
+                    // if the table contains {"fugin","coming","sfp"} use upper case else lower case
+                    dst[i] = is_fugin || is_coming || is_sfp ? (char)toupper((unsigned char)table[i]) : (char)tolower((unsigned char)table[i]);
+
+                dst[schema_len] = '/';
+                dst[schema_len + 1] = '\0';
+            }
+            else
+                ok = false;
         }
 
-        if (!PQgetisnull(res, 0, 0))
+        if (ok && !PQgetisnull(res, 0, 0))
         {
             const char *value = PQgetvalue(res, 0, 0);
 
             if (value != NULL)
-                strcat(path, value);
+                ok = append_bounded(path, sizeof(path), value);
         }
     }
 
     if (res != NULL)
         PQclear(res);
+
+    if (!ok)
+    {
+        // an empty path means "not found" to the caller, same as before
+        if (no_rows == 1 && no_fields == 1)
+            printf("[C] get_jvo_path: the resulting path is too long, ignoring it.\n");
+
+        path[0] = '\0';
+    }
 
     return strndup(path, sizeof(path) - 1);
 }
