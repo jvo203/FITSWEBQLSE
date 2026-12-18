@@ -2032,6 +2032,11 @@ static enum MHD_Result on_http_connection(void *cls,
 
     if (0 == strcmp(url, "/get_directory"))
     {
+        // directory browsing is only meant for the local (desktop) version (htdocs/local.js);
+        // on a server it would let anyone list any directory on the host
+        if (!options.local)
+            return http_not_found(connection);
+
         char *pointer = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "dir");
 
         if (NULL != pointer)

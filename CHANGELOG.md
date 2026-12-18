@@ -8,6 +8,7 @@
 * fixed a link error in unoptimised (_*-O0*_) builds caused by a non-static _*inline*_ function
 * **security**: limited the size of cluster POST requests (_*/range/*_ up to 256 MiB, _*/submit_progress/*_ a single int), freed the buffers of aborted uploads, and fixed a memory leak when these POST-only endpoints were called with GET (now answered with _*405*_)
 * **security**: external FITS downloads (_*url=*_) are restricted to _*http*_ / _*https*_, including redirects (at most 10), so _*file://*_, _*ftp://*_ etc. URLs can no longer reach local files or internal services
+* **security**: directory browsing (_*/get_directory*_) is only available in the local (desktop) version; on a server it now returns _*404*_ instead of listing any directory on the host
 * malformed HTTP requests are now answered with _*400 Bad Request*_ instead of _*404 Not Found*_ (the client-side JavaScript treats both the same when fetching the image)
 
 ## [5.3.1] - 2026-12-15
