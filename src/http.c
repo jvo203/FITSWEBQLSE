@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <math.h>
@@ -393,6 +395,152 @@ static enum MHD_Result http_not_implemented(struct MHD_Connection *connection)
     else
         return MHD_NO;
 };
+
+static enum MHD_Result http_plain_status(struct MHD_Connection *connection, unsigned int status, const char *errorstr)
+{
+    struct MHD_Response *response = MHD_create_response_from_buffer(strlen(errorstr), (void *)errorstr, MHD_RESPMEM_PERSISTENT);
+
+    if (NULL == response)
+        return MHD_NO;
+
+    //  set plain text response type
+    MHD_add_response_header(response, "Content-Type", "text/plain");
+
+    enum MHD_Result ret = MHD_queue_response(connection, status, response);
+    MHD_destroy_response(response);
+    return ret;
+}
+
+static enum MHD_Result http_method_not_allowed(struct MHD_Connection *connection)
+{
+    return http_plain_status(connection, MHD_HTTP_METHOD_NOT_ALLOWED, "405 Method Not Allowed");
+}
+
+// older libmicrohttpd releases only have the deprecated names
+#ifndef MHD_HTTP_CONTENT_TOO_LARGE
+#define MHD_HTTP_CONTENT_TOO_LARGE 413
+#endif
+
+static enum MHD_Result http_payload_too_large(struct MHD_Connection *connection)
+{
+    return http_plain_status(connection, MHD_HTTP_CONTENT_TOO_LARGE, "413 Content Too Large");
+}
+
+/* ---------------- POST body buffering ---------------- */
+
+// the largest POST body accepted by /range/ (5 float arrays of <progress> x <no_planes> values sent between
+// cluster nodes; a few MB even for very large cubes) and by /submit_progress/ (a single int)
+#define MAX_RANGE_POST_SIZE ((size_t)256 * 1024 * 1024)
+#define MAX_PROGRESS_POST_SIZE sizeof(int)
+
+// on_http_connection() marks the first call of a non-POST request with this address in *ptr
+static int http_first_call_marker;
+
+// a POST body accumulated across upload calls, stored in the MHD context pointer
+struct post_ctx
+{
+    char *buf;
+    size_t len;      // bytes received so far
+    size_t capacity; // bytes allocated in buf
+};
+
+static void free_post_ctx(void **ptr)
+{
+    if (ptr == NULL || *ptr == NULL || *ptr == &http_first_call_marker)
+        return;
+
+    struct post_ctx *ctx = (struct post_ctx *)*ptr;
+
+    free(ctx->buf);
+    free(ctx);
+    *ptr = NULL;
+}
+
+// called by libmicrohttpd when a request ends, including aborted uploads and timeouts
+static void on_request_completed(void *cls, struct MHD_Connection *connection, void **ptr, enum MHD_RequestTerminationCode toe)
+{
+    (void)cls;
+    (void)connection;
+    (void)toe;
+
+    free_post_ctx(ptr);
+}
+
+// reject a declared Content-Length above <limit> before any of the body is buffered
+static bool post_too_large(struct MHD_Connection *connection, size_t limit)
+{
+    const char *content_length = MHD_lookup_connection_value(connection, MHD_HEADER_KIND, MHD_HTTP_HEADER_CONTENT_LENGTH);
+
+    if (content_length == NULL)
+        return false;
+
+    char *end = NULL;
+    errno = 0;
+    unsigned long long value = strtoull(content_length, &end, 10);
+
+    // an unparsable or out-of-range value is left to libmicrohttpd, which validates the header itself
+    if (errno != 0 || end == content_length)
+        return false;
+
+    return value > (unsigned long long)limit;
+}
+
+// append an upload chunk to the context buffer; returns false if the body would exceed <limit> or memory runs out
+static bool post_ctx_append(struct post_ctx *ctx, const char *data, size_t size, size_t limit)
+{
+    if (size > limit || ctx->len > limit - size)
+    {
+        printf("[C] POST body exceeds %zu bytes, closing the connection.\n", limit);
+        return false;
+    }
+
+    size_t needed = ctx->len + size; // <= limit, cannot overflow
+
+    // grow geometrically (capped at <limit>) so a large body does not cost one realloc+copy per upload chunk
+    if (needed > ctx->capacity)
+    {
+        size_t new_capacity = ctx->capacity > 0 ? ctx->capacity : 4096;
+
+        while (new_capacity < needed)
+            new_capacity = new_capacity > limit / 2 ? limit : 2 * new_capacity;
+
+        if (new_capacity < needed)
+            new_capacity = needed;
+
+        char *new_buf = realloc(ctx->buf, new_capacity);
+
+        if (NULL == new_buf)
+            return false;
+
+        ctx->buf = new_buf;
+        ctx->capacity = new_capacity;
+    }
+
+    memcpy(ctx->buf + ctx->len, data, size);
+    ctx->len = needed;
+
+    return true;
+}
+
+// the first call of a POST request: check the declared size and allocate the body buffer
+static enum MHD_Result post_ctx_begin(struct MHD_Connection *connection, void **ptr, size_t limit)
+{
+    if (post_too_large(connection, limit))
+        return http_payload_too_large(connection);
+
+    struct post_ctx *ctx = malloc(sizeof(struct post_ctx));
+
+    if (NULL == ctx)
+        return MHD_NO; // cannot allocate memory, signal a catastrophic error
+
+    ctx->buf = NULL;
+    ctx->len = 0;
+    ctx->capacity = 0;
+
+    *ptr = ctx;
+
+    return MHD_YES;
+}
 
 static enum MHD_Result serve_file(struct MHD_Connection *connection, const char *url)
 {
@@ -1829,17 +1977,16 @@ static enum MHD_Result on_http_connection(void *cls,
 {
     (void)cls; // silence gcc warnings
 
-    static int dummy;
     enum MHD_Result ret;
 
     // accept both "GET" and "POST"
     if (0 != strcmp(method, "POST"))
     {
-        if (&dummy != *ptr)
+        if (&http_first_call_marker != *ptr)
         {
             // The first time only the headers are valid,
             // do not respond in the first round...
-            *ptr = &dummy;
+            *ptr = &http_first_call_marker;
             return MHD_YES;
         }
 
@@ -2126,61 +2273,35 @@ static enum MHD_Result on_http_connection(void *cls,
             return http_not_found(connection);
     }
 
-    // a FITS channel range combined POST/GET request
+    // a FITS channel range POST request (sent between cluster nodes by fetch_channel_range())
     if (strstr(url, "/range/") != NULL)
     {
 #ifdef DEBUG
         printf("<range> method = %s, upload_data_size = %zu, upload_data = %p, ptr = %p\n", method, *upload_data_size, upload_data, *ptr);
 #endif
 
+        // a GET would never get a response here (and used to leak a buffer on every re-call)
+        if (0 != strcmp(method, "POST"))
+            return http_method_not_allowed(connection);
+
         // first prepare the memory buffer
         if (NULL == *ptr)
-        {
-            // allocate struct mg_str
-            struct data_buf *_ptr = malloc(sizeof(struct data_buf));
-
-            if (NULL == _ptr)
-                return MHD_NO; // cannot allocate memory, signal a catastrophic error
-
-            // initialize the new struct mg_str
-            _ptr->buf = NULL;
-            _ptr->len = 0;
-
-            *ptr = _ptr;
-
-            return MHD_YES;
-        }
+            return post_ctx_begin(connection, ptr, MAX_RANGE_POST_SIZE);
 
         // OK, now we have a non-NULL context pointer
-        if (0 == strcmp(method, "POST"))
+        struct post_ctx *_ptr = (struct post_ctx *)*ptr;
+
+        // append the upload data to the buffer
+        if (*upload_data_size != 0)
         {
-            // append the upload data to the buffer
-            if (*upload_data_size != 0)
+            if (!post_ctx_append(_ptr, upload_data, *upload_data_size, MAX_RANGE_POST_SIZE))
             {
-                struct data_buf *_ptr = (struct data_buf *)*ptr;
-
-                // (re)allocate a new buffer
-                char *new_ptr = realloc(_ptr->buf, _ptr->len + *upload_data_size);
-
-                if (NULL == new_ptr)
-                {
-                    free(_ptr->buf);
-                    free(_ptr);
-
-                    *ptr = NULL;
-                    return MHD_NO; // cannot allocate memory, signal a catastrophic error
-                }
-
-                // copy the upload data to the buffer
-                memcpy(new_ptr + _ptr->len, upload_data, *upload_data_size);
-
-                // update the buffer
-                _ptr->buf = new_ptr;
-                _ptr->len += *upload_data_size;
-
-                *upload_data_size = 0;
-                return MHD_YES;
+                free_post_ctx(ptr);
+                return MHD_NO; // too large or out of memory: close the connection
             }
+
+            *upload_data_size = 0;
+            return MHD_YES;
         }
 
         int *progress = NULL;
@@ -2191,14 +2312,9 @@ static enum MHD_Result on_http_connection(void *cls,
         size_t expected_size = sizeof(int);
 
         // first check the size of the buffer (should be at least sizeof(int))
-        struct data_buf *_ptr = (struct data_buf *)*ptr;
-
         if (_ptr->len < expected_size)
         {
-            free(_ptr->buf);
-            free(_ptr);
-
-            *ptr = NULL;
+            free_post_ctx(ptr);
             return http_bad_request(connection);
         }
 
@@ -2216,23 +2332,37 @@ static enum MHD_Result on_http_connection(void *cls,
             // re-check the size of the buffer
             if (_ptr->len < expected_size)
             {
-                free(_ptr->buf);
-                free(_ptr);
-
-                *ptr = NULL;
+                free_post_ctx(ptr);
                 return http_bad_request(connection);
             }
 
             // idx
             idx = (int *)(data + offset);
             offset += sizeof(int);
-            (*idx)++; // convert a C index into a FORTRAN array index
 
             // no_planes
             no_planes = (int *)(data + offset);
             offset += sizeof(int);
 
-            expected_size += 5 * (*progress) * (*no_planes) * sizeof(float);
+            // a negative index or plane count would turn into a huge size_t below
+            if (*idx < 0 || *idx == INT_MAX || *no_planes < 1)
+            {
+                free_post_ctx(ptr);
+                return http_bad_request(connection);
+            }
+
+            (*idx)++; // convert a C index into a FORTRAN array index
+
+            // 5 float arrays of <progress> x <no_planes> values, computed without overflow
+            size_t arrays_size;
+
+            if (__builtin_mul_overflow((size_t)*progress, (size_t)*no_planes, &arrays_size) ||
+                __builtin_mul_overflow(arrays_size, 5 * sizeof(float), &arrays_size) ||
+                __builtin_add_overflow(expected_size, arrays_size, &expected_size))
+            {
+                free_post_ctx(ptr);
+                return http_bad_request(connection);
+            }
         }
 
         // re-check the size of the buffer
@@ -2240,10 +2370,7 @@ static enum MHD_Result on_http_connection(void *cls,
         {
             printf("[C] ERROR expected %zu, received %zu bytes.\n", expected_size, _ptr->len);
 
-            free(_ptr->buf);
-            free(_ptr);
-
-            *ptr = NULL;
+            free_post_ctx(ptr);
             return http_bad_request(connection);
         }
 
@@ -2296,10 +2423,7 @@ static enum MHD_Result on_http_connection(void *cls,
             {
                 if (dataset_exists(datasetId)) // a <NULL> entry should have been created prior to loading the FITS file
                 {
-                    free(_ptr->buf);
-                    free(_ptr);
-
-                    *ptr = NULL;
+                    free_post_ctx(ptr);
                     return http_accepted(connection);
                 }
                 else
@@ -2328,10 +2452,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
                     return ret;*/
 
-                    free(_ptr->buf);
-                    free(_ptr);
-
-                    *ptr = NULL;
+                    free_post_ctx(ptr);
                     return http_accepted(connection);
                 }
             }
@@ -2372,18 +2493,12 @@ static enum MHD_Result on_http_connection(void *cls,
                 MHD_destroy_response(response);
             }
 
-            free(_ptr->buf);
-            free(_ptr);
-
-            *ptr = NULL;
+            free_post_ctx(ptr);
             return ret;
         }
         else
         {
-            free(_ptr->buf);
-            free(_ptr);
-
-            *ptr = NULL;
+            free_post_ctx(ptr);
             return http_bad_request(connection);
         }
     }
@@ -3211,51 +3326,43 @@ static enum MHD_Result on_http_connection(void *cls,
         printf("<submit_progress> method = %s, upload_data_size = %zu, upload_data = %p, ptr = %p\n", method, *upload_data_size, upload_data, *ptr);
 #endif
 
+        // a GET would never get a response here (and used to leak a buffer on every re-call)
+        if (0 != strcmp(method, "POST"))
+            return http_method_not_allowed(connection);
+
         // first prepare the memory buffer
         if (NULL == *ptr)
+            return post_ctx_begin(connection, ptr, MAX_PROGRESS_POST_SIZE);
+
+        // OK, now we have a non-NULL context pointer
+        struct post_ctx *ctx = (struct post_ctx *)*ptr;
+
+        // accumulate the binary payload (a single int, possibly split across upload calls)
+        if (*upload_data_size != 0)
         {
-            *ptr = malloc(sizeof(int));
+            if (!post_ctx_append(ctx, upload_data, *upload_data_size, MAX_PROGRESS_POST_SIZE))
+            {
+                free_post_ctx(ptr);
+                return MHD_NO; // too large or out of memory: close the connection
+            }
 
-            if (NULL == *ptr)
-                return MHD_NO;
-
-            *(int *)(*ptr) = 0; // set the initial progress value to 0
+            *upload_data_size = 0;
             return MHD_YES;
         }
 
-        // OK, now we have a non-NULL context pointer
-        if (0 == strcmp(method, "POST"))
+        // the whole body has arrived: it must be exactly one int
+        if (ctx->len != sizeof(int))
         {
-            // parse the binary buffer
-            if (*upload_data_size != 0)
-            {
-                // check if the size matches sizeof(int)
-                if (*upload_data_size == sizeof(int))
-                {
-                    // print out the payload
-#ifdef DEBUG
-                    printf("<submit_progress> POST request: %d\n", *(int *)upload_data);
-#endif
-
-                    // copy the integer progress variable from the payload
-                    *(int *)(*ptr) = *(int *)upload_data;
-
-                    // copy the payload to the context pointer
-                    // memcpy(*ptr, upload_data, sizeof(int));
-
-                    *upload_data_size = 0;
-                    return MHD_YES;
-                }
-                else
-                {
-                    // there is a size mismatch, ignore the payload
-                    return MHD_NO;
-                }
-            }
+            free_post_ctx(ptr);
+            return http_bad_request(connection);
         }
 
-        // get the progress from the non-NULL context pointer and handle the response
-        int *progress = *ptr;
+        // copy the integer progress variable from the payload, then release the context
+        int progress_value = 0;
+        memcpy(&progress_value, ctx->buf, sizeof(int));
+        free_post_ctx(ptr);
+
+        int *progress = &progress_value;
 
         char *datasetId = strrchr(url, '/');
 
@@ -3264,10 +3371,6 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (datasetId == NULL)
         {
-            // free the context pointer
-            free(progress);
-            *ptr = NULL;
-
             return http_bad_request(connection);
         }
 
@@ -3282,18 +3385,10 @@ static enum MHD_Result on_http_connection(void *cls,
         {
             if (dataset_exists(datasetId)) // a <NULL> entry should have been created prior to loading the FITS file
             {
-                // free the context pointer
-                free(progress);
-                *ptr = NULL;
-
                 return http_accepted(connection);
             }
             else
             {
-                // free the context pointer
-                free(progress);
-                *ptr = NULL;
-
                 // signal a catastrophic error
                 return http_internal_server_error(connection);
             }
@@ -3303,10 +3398,6 @@ static enum MHD_Result on_http_connection(void *cls,
             // check if we've gone past the FITS header stage
             if (!get_header_status(item))
             {
-                // free the context pointer
-                free(progress);
-                *ptr = NULL;
-
                 return http_accepted(connection);
             }
         }
@@ -3314,10 +3405,6 @@ static enum MHD_Result on_http_connection(void *cls,
         // submit the POST progress to FORTRAN
         if (*progress > 0)
             update_progress_C(item, *progress);
-
-        // free the context pointer
-        free(progress);
-        *ptr = NULL;
 
         return http_ok(connection);
     }
@@ -5744,6 +5831,7 @@ void start_http()
                                    NULL,
                                    MHD_OPTION_SOCK_ADDR, (struct sockaddr *)&http_addr,
                                    MHD_OPTION_CONNECTION_TIMEOUT, (unsigned int)120,
+                                   MHD_OPTION_NOTIFY_COMPLETED, &on_request_completed, NULL, // frees buffered POST bodies of aborted requests
                                    MHD_OPTION_END);
 
     if (http_server == NULL)

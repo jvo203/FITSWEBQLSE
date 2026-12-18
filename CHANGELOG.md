@@ -6,6 +6,7 @@
 * fixed a double free when a multi-dataset request falls back onto URL downloads
 * **security**: hardened the streaming parser for FITS files downloaded from external URLs: malformed headers (_*NAXIS*_ > 4, invalid _*BITPIX*_, zero/negative or oversized axes) are now rejected instead of causing out-of-bounds memory access, plus fixed a buffer overflow with large network chunks and a race in the compressed (.gz/.bz2/.zip/.Z) download path
 * fixed a link error in unoptimised (_*-O0*_) builds caused by a non-static _*inline*_ function
+* **security**: limited the size of cluster POST requests (_*/range/*_ up to 256 MiB, _*/submit_progress/*_ a single int), freed the buffers of aborted uploads, and fixed a memory leak when these POST-only endpoints were called with GET (now answered with _*405*_)
 
 ## [5.3.1] - 2026-12-15
 
