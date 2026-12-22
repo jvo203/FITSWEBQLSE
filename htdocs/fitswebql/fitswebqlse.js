@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-22.0";
+    return "JS2026-12-22.1";
 }
 
 function uuidv4() {
@@ -16776,6 +16776,17 @@ async function fetch_image_spectrum(_datasetId, index, fetch_data, add_timestamp
             show_unsupported_media_type();
         }
 
+        // the FITS file has been found but its data could not be read
+        if (xmlhttp.readyState == 4 && xmlhttp.status == 422) {
+            if (dataset_timeout != -1) {
+                window.clearTimeout(dataset_timeout);
+                dataset_timeout = -1;
+            }
+
+            hide_hourglass();
+            show_incomplete_data();
+        }
+
         if (xmlhttp.readyState == 4 && xmlhttp.status == 500) {
             if (dataset_timeout != -1) {
                 window.clearTimeout(dataset_timeout);
@@ -20233,6 +20244,33 @@ function show_unsupported_media_type() {
         .attr("align", "center")
         //.style("color", "red")
         .text("FITSWEBQL SUPPORTS ONLY FITS DATA");
+
+    close_websocket_connections();
+}
+
+function show_incomplete_data() {
+    try {
+        $('#welcomeScreen').modal('hide');
+    }
+    catch (e) { };
+
+    var div = d3.select("body")
+        .append("div")
+        .attr("class", "container timeout");
+
+    div.append("h1")
+        .style("margin-top", "20%")
+        .style("color", "red")
+        .attr("align", "center")
+        .text("CANNOT READ THE FITS DATA");
+
+    div.append("h2")
+        .attr("align", "center")
+        .text("THE FITS FILE MAY BE INCOMPLETE OR DAMAGED");
+
+    div.append("h2")
+        .attr("align", "center")
+        .text("IF IT IS STILL BEING COPIED, PLEASE TRY AGAIN A FEW MINUTES AFTER THE COPY HAS FINISHED");
 
     close_websocket_connections();
 }

@@ -181,6 +181,8 @@ void *fetch_realtime_image_spectrum(void *ptr);
 void *fetch_realtime_image_moments(void *ptr);
 void *fetch_pv_diagram(void *ptr);
 int submit_progress(char *root, char *datasetid, int len, int progress);
+void submit_read_error(char *root, char *datasetid, int len);
+int read_fits_pixels(const char *filename, int64_t offset, int64_t n, int bitpix, double bscale, double bzero, float *dst);
 extern void update_timestamp(void *ptr);
 
 PGconn *jvo_db_connect(char *db);
@@ -193,6 +195,8 @@ extern void load_fits_file(char *datasetid, size_t datasetid_len, char *filepath
 extern void process_frame(void *item, int frame, int plane, float *data, float *pixels, bool *mask, int64_t npixels, int noplanes);
 extern void notify_root(void *item, char *root);
 extern void set_error_status_C(void *item, bool status);
+extern void set_read_error(void *item);
+extern int get_read_error(void *item);
 extern void image_spectrum_request(void *item, int width, int height, int precision, int fetch_data, int fd);
 extern void image_request(void *item, int width, int height, int fd);
 extern int get_error_status(void *item);
@@ -373,6 +377,24 @@ static enum MHD_Result http_internal_server_error(struct MHD_Connection *connect
     }
     else
         return MHD_NO;
+};
+
+// the FITS file has been found but its data cannot be read (i.e. an incomplete file)
+static enum MHD_Result http_unprocessable_content(struct MHD_Connection *connection)
+{
+    const char *errorstr = "422 Unprocessable Content";
+
+    struct MHD_Response *response = MHD_create_response_from_buffer(strlen(errorstr), (void *)errorstr, MHD_RESPMEM_PERSISTENT);
+
+    if (NULL == response)
+        return MHD_NO;
+
+    MHD_add_response_header(response, "Content-Type", "text/plain");
+    MHD_add_response_header(response, "Cache-Control", "no-store");
+
+    enum MHD_Result ret = MHD_queue_response(connection, 422, response);
+    MHD_destroy_response(response);
+    return ret;
 };
 
 static enum MHD_Result http_not_implemented(struct MHD_Connection *connection)
@@ -2520,6 +2542,13 @@ static enum MHD_Result on_http_connection(void *cls,
                 }
             }
 
+            // a cluster node could not read the FITS data, see submit_read_error()
+            if (*progress < 0)
+            {
+                printf("[C] a cluster node could not read the FITS data for '%s'.\n", datasetId);
+                set_read_error(item);
+            }
+
             // submit the POST data arrays to FORTRAN
             if (*progress > 0)
                 submit_channel_range(item, *idx, *progress, *no_planes, frame_min, frame_max, frame_median, mean_spectrum, integrated_spectrum);
@@ -3113,6 +3142,9 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (item == NULL)
             return http_no_content(connection);
+
+        if (get_read_error(item))
+            return http_unprocessable_content(connection);
 
         if (get_error_status(item))
             return http_internal_server_error(connection);
@@ -6454,7 +6486,10 @@ void *handle_composite_download_request_tar(void *ptr)
             if (offset > 0)
             {
                 // write the partial FITS file to the tar archive
-                mtar_write_file_header(&tar, composite_req->datasetId[i], offset);
+                // (mtar copies the name into a fixed-size buffer without checking its length)
+                char member[sizeof(((mtar_header_t *)0)->name)];
+                snprintf(member, sizeof(member), "%s", composite_req->datasetId[i]);
+                mtar_write_file_header(&tar, member, offset);
                 mtar_write_data(&tar, buf, offset);
             }
 
@@ -6711,7 +6746,10 @@ void *handle_composite_download_request_tar_gz(void *ptr)
             if (offset > 0)
             {
                 // write the partial FITS file to the tar archive
-                mtar_write_file_header(&tar, composite_req->datasetId[i], offset);
+                // (mtar copies the name into a fixed-size buffer without checking its length)
+                char member[sizeof(((mtar_header_t *)0)->name)];
+                snprintf(member, sizeof(member), "%s", composite_req->datasetId[i]);
+                mtar_write_file_header(&tar, member, offset);
                 mtar_write_data(&tar, buf, offset);
             }
 
@@ -6769,6 +6807,125 @@ WriteMemoryCallback(void *contents, size_t size, size_t nmemb, void *userp)
     mem->memory[mem->size] = 0;
 
     return realsize;
+}
+
+// Read <n> uncompressed FITS pixels directly from a file. Only used after CFITSIO has failed: it always reads whole
+// 2880-byte blocks, so it cannot read the end of a file without the final padding even though all the data is there.
+// Returns 0 on success, -1 if the file is really incomplete.
+int read_fits_pixels(const char *filename, int64_t offset, int64_t n, int bitpix, double bscale, double bzero, float *dst)
+{
+    const int width = abs(bitpix) / 8;
+
+    if (n <= 0 || offset <= 0 || (width != 1 && width != 2 && width != 4 && width != 8))
+        return -1;
+
+    FILE *fp = fopen(filename, "rb");
+
+    if (fp == NULL)
+        return -1;
+
+    uint8_t buf[8 * 4096];
+    int64_t done = 0;
+
+    if (fseeko(fp, (off_t)offset, SEEK_SET) == 0)
+        while (done < n)
+        {
+            size_t count = (n - done > 4096) ? 4096 : (size_t)(n - done);
+
+            if (fread(buf, width, count, fp) != count)
+                break;
+
+            for (size_t i = 0; i < count; i++)
+            {
+                // big-endian
+                uint64_t raw = 0;
+                for (int j = 0; j < width; j++)
+                    raw = (raw << 8) | buf[i * width + j];
+
+                double value = 0.0;
+
+                switch (bitpix)
+                {
+                case 8:
+                    value = (double)raw;
+                    break;
+                case 16:
+                    value = (double)(int16_t)raw;
+                    break;
+                case 32:
+                    value = (double)(int32_t)raw;
+                    break;
+                case 64:
+                    value = (double)(int64_t)raw;
+                    break;
+                case -32:
+                {
+                    uint32_t bits = (uint32_t)raw;
+                    float f;
+                    memcpy(&f, &bits, sizeof(f));
+                    value = (double)f;
+                    break;
+                }
+                case -64:
+                    memcpy(&value, &raw, sizeof(value));
+                    break;
+                default:
+                    fclose(fp);
+                    return -1;
+                }
+
+                dst[done + i] = (float)(value * bscale + bzero);
+            }
+
+            done += count;
+        }
+
+    fclose(fp);
+
+    return (done == n) ? 0 : -1;
+}
+
+// tell the root node that this node could not read the FITS data: a <range> request with a negative progress
+void submit_read_error(char *root, char *datasetid, int len)
+{
+    if (root == NULL)
+        return;
+
+    int progress = -1;
+
+    // html-encode the datasetid
+    char id[3 * len + 8];
+    size_t id_len = mg_url_encode(datasetid, len, id, sizeof(id));
+
+    CURL *curl = curl_easy_init();
+
+    if (curl == NULL)
+        return;
+
+    GString *url = g_string_new("http://");
+    g_string_append_printf(url, "%s:%" PRIu16 "/range/%.*s", root, options.http_port, (int)id_len, id);
+
+    // the response is not needed
+    struct MemoryStruct chunk = {.memory = malloc(1), .size = 0};
+
+    curl_easy_setopt(curl, CURLOPT_URL, url->str);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void *)&chunk);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)sizeof(progress));
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, (char *)&progress);
+
+    CURLcode res;
+    int retry = 0;
+
+    while ((res = curl_easy_perform(curl)) != CURLE_OK && retry++ < 5)
+    {
+        fprintf(stderr, "[C] submit_read_error: curl_easy_perform() failed: %s, retrying after 1s...\n", curl_easy_strerror(res));
+        sleep(1);
+    }
+
+    curl_easy_cleanup(curl);
+    free(chunk.memory);
+    g_string_free(url, TRUE);
 }
 
 void fetch_channel_range(char *root, char *datasetid, int len, int *start, int *end, int *no_planes, int stride, int *status, float *frame_min, float *frame_max, float *frame_median, float *mean_spectrum, float *integrated_spectrum)

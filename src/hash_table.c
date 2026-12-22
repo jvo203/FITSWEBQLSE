@@ -424,7 +424,8 @@ bool insert_if_not_exists(const char *datasetid, void *item)
         // the garbage collector (which re-checks the timeout under datasets_mtx) cannot purge it in between
         void *existing = g_hash_table_lookup(datasets, (gconstpointer)datasetid);
 
-        if (existing != NULL)
+        // (except for datasets with errors: they need to expire so that the file can be read again)
+        if (existing != NULL && !get_error_status(existing))
             update_timestamp(existing);
     }
 

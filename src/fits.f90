@@ -507,6 +507,7 @@ module fits
       logical :: is_xray = .false.
 
       logical :: error = .false.
+      logical :: read_error = .false. ! the FITS data could not be read (i.e. an incomplete file); always set together with <error>
       logical :: ok = .false.
       logical :: header = .false.
       logical :: image = .false.
@@ -858,6 +859,29 @@ module fits
          type(c_ptr), value, intent(in) :: mean_spectrum, integrated_spectrum
 
       end subroutine fetch_channel_range
+
+      ! read FITS pixels without CFITSIO, returns 0 upon success
+      integer(c_int) function read_fits_pixels(filename, offset, n, bitpix, bscale, bzero, dst)&
+      & BIND(C, name='read_fits_pixels')
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+
+         character(kind=c_char), intent(in) :: filename(*)
+         integer(c_int64_t), value :: offset, n
+         integer(c_int), value :: bitpix
+         real(c_double), value :: bscale, bzero
+         real(c_float), intent(out) :: dst(*)
+      end function read_fits_pixels
+
+      ! tell the root node that a cluster node could not read the FITS data
+      subroutine submit_read_error(root, datasetid, len) BIND(C, name='submit_read_error')
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+
+         type(c_ptr), value :: root
+         character(kind=c_char), intent(in) :: datasetid(*)
+         integer(c_int), value :: len
+      end subroutine submit_read_error
 
       integer(c_int) function submit_progress(root, datasetid, len, progress) BIND(C, name='submit_progress')
          use, intrinsic :: ISO_C_BINDING
@@ -3261,6 +3285,80 @@ contains
 
    end subroutine set_error_status_C
 
+   ! CFITSIO cannot read the last block of a file without the final 2880-byte padding: having failed to read <n> pixels
+   ! (after skipping the first <first> ones), try again without CFITSIO. <status> becomes 0 if all the pixels are there.
+   subroutine read_unpadded_pixels(unit, filename, bitpix, first, n, dst, status)
+      integer, intent(in) :: unit, bitpix
+      character(len=*), intent(in) :: filename
+      integer(kind=8), intent(in) :: first, n
+      real(kind=c_float), intent(out) :: dst(*)
+      integer, intent(inout) :: status
+
+      integer :: headstart, datastart, dataend, rc
+      real(kind=8) :: bscale, bzero
+      character(len=80) :: comment
+
+      ! clear the CFITSIO error messages
+      call ftcmsg
+
+      rc = 0
+      call ftghad(unit, headstart, datastart, dataend, rc)
+      if (rc .ne. 0) return
+
+      rc = 0
+      call ftgkyd(unit, 'BSCALE', bscale, comment, rc)
+      if (rc .ne. 0) bscale = 1.0d0
+
+      rc = 0
+      call ftgkyd(unit, 'BZERO', bzero, comment, rc)
+      if (rc .ne. 0) bzero = 0.0d0
+
+      if (read_fits_pixels(trim(filename)//c_null_char, int(datastart, kind=8) + first*(abs(bitpix)/8), n, bitpix,&
+      & bscale, bzero, dst) .eq. 0) status = 0
+   end subroutine read_unpadded_pixels
+
+   ! some of the FITS data could not be read: the dataset must be neither displayed nor cached
+   subroutine set_read_error(ptr) BIND(C, name='set_read_error')
+      type(c_ptr), intent(in), value :: ptr
+
+      type(dataset), pointer :: item
+      integer(kind=c_int) :: rc
+
+      if (.not. c_associated(ptr)) return
+      call c_f_pointer(ptr, item)
+
+      ! lock the mutex
+      rc = c_pthread_mutex_lock(item%error_mtx)
+
+      item%read_error = .true.
+      item%error = .true.
+
+      ! unlock the mutex
+      rc = c_pthread_mutex_unlock(item%error_mtx)
+
+   end subroutine set_read_error
+
+   integer(c_int) function get_read_error(ptr) BIND(C, name='get_read_error')
+      type(C_PTR), intent(in), value :: ptr
+      type(dataset), pointer :: item
+
+      integer(kind=c_int) :: rc
+
+      get_read_error = 0
+
+      if (.not. c_associated(ptr)) return
+      call c_f_pointer(ptr, item)
+
+      ! lock the mutex
+      rc = c_pthread_mutex_lock(item%error_mtx)
+
+      if (item%read_error) get_read_error = 1
+
+      ! unlock the mutex
+      rc = c_pthread_mutex_unlock(item%error_mtx)
+
+   end function get_read_error
+
    subroutine set_ok_status(item, ok)
       type(dataset), pointer, intent(inout) :: item
       logical, intent(in) :: ok
@@ -4786,6 +4884,8 @@ contains
 
       ! OpenMP multi-threading
       integer, dimension(:), allocatable :: thread_units
+      integer :: num_units
+      logical :: unpadded
 
       integer(kind=c_int) :: rc
 
@@ -4990,8 +5090,14 @@ contains
          ! use a code capable of supporting very large 2D images
          call ftgsve(unit, group, naxis, naxes, fpixels, lpixels, incs, nullval, local_buffer, anynull, status)
 
+         if (status .ne. 0) call read_unpadded_pixels(unit, filename, bitpix, 0_8,&
+         & size(local_buffer, kind=8), local_buffer, status)
+
          ! abort upon an error
-         if (status .ne. 0) go to 200
+         if (status .ne. 0) then
+            call set_read_error(c_loc(item))
+            go to 200
+         end if
 
          ! go through all planes
          do k = 1, max_planes
@@ -5105,6 +5211,7 @@ contains
          if (.not. allocated(thread_units)) then
             allocate (thread_units(max_threads))
             thread_units = -1
+            num_units = 0
 
             ! open the thread-local FITS file if necessary
             do i = 1, max_threads
@@ -5131,12 +5238,26 @@ contains
 
                   if (status .ne. 0) then
                      print *, 'thread ', i, ': error opening '//filename
+                     status = 0; call ftfiou(unit, status)
                      cycle
                   end if
 
-                  thread_units(i) = unit
+                  num_units = num_units + 1
+                  thread_units(num_units) = unit
                end if
             end do
+
+            ! only use as many threads as there are open files (each thread needs its own)
+            if (num_units .eq. 0) then
+               print *, 'CRITICAL ERROR: no FITS file units available for '//filename
+               unit = item%unit
+               deallocate (thread_units)
+               if (c_associated(root)) call submit_read_error(root, item%datasetid, size(item%datasetid))
+               call set_read_error(c_loc(item))
+               go to 200
+            end if
+
+            max_threads = num_units
          end if
 
          !$omp PARALLEL DEFAULT(SHARED) SHARED(item)&
@@ -5145,8 +5266,8 @@ contains
          !$omp& PRIVATE(j, plane, plane_offset, fpixels, lpixels, incs, tmp, frame_min, frame_max, frame_median)&
          !$omp& PRIVATE(mean_spec_val, int_spec_val)&
          !$omp& PRIVATE(thread_buffer, thread_pixels, thread_mask, thread_arr)&
-         !$omp& PRIVATE(thread_data, data_mask, res)&
-         !$omp& REDUCTION(.or.:thread_bSuccess)&
+         !$omp& PRIVATE(thread_data, data_mask, res, unpadded)&
+         !$omp& REDUCTION(.and.:thread_bSuccess)&
          !$omp& REDUCTION(max:dmax)&
          !$omp& REDUCTION(min:dmin)&
          !$omp& REDUCTION(+:total_per_node)&
@@ -5158,6 +5279,7 @@ contains
          end = 0
          num_per_node = 0
          total_per_node = 0
+         unpadded = .false.
 
          ! allocate thread buffers
          allocate (thread_buffer(npixels))
@@ -5213,6 +5335,9 @@ contains
 
                ! a "plain" DO LOOP
                do frame = start, end
+                  ! do not waste time if a read error has already occurred
+                  if (.not. thread_bSuccess) exit
+
                   total_per_node = total_per_node + 1
 
                   do plane = 1, max_planes
@@ -5230,8 +5355,19 @@ contains
                      status = 0
 
                      if (thread_units(tid) .ne. -1) then
-                        call ftgsve(thread_units(tid), group, naxis, naxes,&
-                        & fpixels, lpixels, incs, nullval, thread_buffer(:), anynull, status)
+                        if (.not. unpadded) then
+                           call ftgsve(thread_units(tid), group, naxis, naxes,&
+                           & fpixels, lpixels, incs, nullval, thread_buffer(:), anynull, status)
+
+                           ! CFITSIO reports an incomplete block only once, then it returns the invalid block
+                           ! from its buffer without any errors: do not use this unit again
+                           if (status .ne. 0) unpadded = .true.
+                        else
+                           status = 108 ! READ_ERROR
+                        end if
+
+                        if (unpadded) call read_unpadded_pixels(thread_units(tid), filename, bitpix,&
+                        & (int(plane - 1, kind=8)*naxes(3) + frame - 1)*npixels, npixels, thread_buffer, status)
                      else
                         thread_bSuccess = .false.
                         cycle
@@ -5301,6 +5437,17 @@ contains
                      end if
                   end do
                end do
+
+               ! an incomplete FITS file: do not report this block as done, stop all the other threads / nodes
+               if (.not. thread_bSuccess) then
+                  num_per_node = 0
+                  call set_read_error(c_loc(item))
+
+                  ! the root node hands out the work, it has to know too
+                  if (c_associated(root)) call submit_read_error(root, item%datasetid, size(item%datasetid))
+
+                  exit
+               end if
             else
                ! no work done at this step
                start = 0
@@ -5324,22 +5471,30 @@ contains
 
          !$omp END PARALLEL
 
-         item%pixels = reshape(pixels, (/naxes(1), naxes(2), max_planes/))
-         item%mask = reshape(mask, naxes(1:2))
-
-         call set_image_status(item, .true.)
-
          ! close any remaining thread file units
          if (allocated(thread_units)) then
             do i = 1, size(thread_units)
                if (thread_units(i) .eq. -1) cycle
 
-               call ftclos(thread_units(i), status)
-               call ftfiou(thread_units(i), status)
+               status = 0; call ftclos(thread_units(i), status)
+               status = 0; call ftfiou(thread_units(i), status)
             end do
 
             deallocate (thread_units)
          end if
+
+         if (.not. thread_bSuccess) then
+            print *, 'CRITICAL ERROR: cannot read all the channels, the FITS file may be incomplete: '//filename
+
+            unit = item%unit
+            status = 0
+            go to 200
+         end if
+
+         item%pixels = reshape(pixels, (/naxes(1), naxes(2), max_planes/))
+         item%mask = reshape(mask, naxes(1:2))
+
+         call set_image_status(item, .true.)
       end if
 
       print *, "total_per_node:", total_per_node
@@ -5350,8 +5505,13 @@ contains
 
       ! The FITS file must always be closed before exiting the program.
       ! Any unit numbers allocated with FTGIOU must be freed with FTFIOU.
-200   call ftclos(unit, status)
-      call ftfiou(unit, status)
+200   rc = 0
+      call ftclos(unit, rc)
+      rc = 0
+      call ftfiou(unit, rc)
+
+      ! the unit may be re-used by another dataset, do not close it again
+      item%unit = -1
 
       call set_error_status(item, .true.)
 
