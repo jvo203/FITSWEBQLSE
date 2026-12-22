@@ -552,6 +552,9 @@ function get_frame_bounds(lo, hi, index) {
 
     if (has_velocity_info)
         return get_velocity_bounds(lo, hi, fitsData);
+
+    //an unknown axis type: use the whole range
+    return { frame_start: 0, frame_end: fitsData.depth - 1 };
 }
 
 function Hann_window(i, width) {
@@ -9890,15 +9893,7 @@ function cube_refresh(index) {
 
     var c = 299792.458; //speed of light [km/s]
 
-    var deltaV = 0.0;
-
-    try {
-        deltaV = document.getElementById('velocityInput').valueAsNumber;//[km/s]
-    }
-    catch (e) {
-        console.log(e);
-        console.log("USER_DELTAV = ", USER_DELTAV);
-    }
+    var deltaV = get_source_velocity();//[km/s] or redshift z
 
     //convert redshift z to V
     var value = sessionStorage.getItem("redshift");
@@ -11948,17 +11943,18 @@ function Einstein_velocity_addition(v1, v2) {
     return (v1 + v2) / (1 + v1 * v2 / (c * c));
 }
 
+// the source velocity [km/s] or redshift z entered by the user
+// (the input box only exists for datasets with frequency information)
+function get_source_velocity() {
+    const input = document.getElementById('velocityInput');
+
+    return (input != null) ? input.valueAsNumber : USER_DELTAV;
+}
+
 function Einstein_relative_velocity(f, f0) {
     const c = 299792.458; //speed of light [km/s]
 
-    var deltaV = 0.0;
-
-    try {
-        deltaV = document.getElementById('velocityInput').valueAsNumber;//[km/s]
-    }
-    catch (e) {
-        console.log("USER_DELTAV = ", USER_DELTAV);
-    }
+    var deltaV = get_source_velocity();//[km/s] or redshift z
 
     //convert redshift z to V
     var value = sessionStorage.getItem("redshift");
@@ -11978,7 +11974,7 @@ function Einstein_relative_velocity(f, f0) {
 function relativistic_rest_frequency(f) {
     const c = 299792.458; //speed of light [km/s]
 
-    var v = document.getElementById('velocityInput').valueAsNumber; //[km/s]
+    var v = get_source_velocity(); //[km/s] or redshift z
 
     var beta = v / c;
 
@@ -12186,10 +12182,18 @@ function dragmove(event) {
         d3.select("#jvoText").text(Math.round(frequency));
 
     if (has_frequency_info) {
-        var relvel = Einstein_relative_velocity(frequency, RESTFRQ);
-
-        d3.select("#jvoText").text((frequency / 1.0e9).toPrecision(7) + " " + 'GHz' + ", " + relvel.toFixed(getVelocityPrecision()) + " km/s");
+        d3.select("#jvoText").text(get_frequency_label(frequency));
     }
+}
+
+function get_frequency_label(freq) {
+    let label = (freq / 1.0e9).toPrecision(7) + " GHz";
+
+    //there is no velocity without a rest frequency (i.e. in the multiple-view mode)
+    if (RESTFRQ > 0.0)
+        label += ", " + Einstein_relative_velocity(freq, RESTFRQ).toFixed(getVelocityPrecision()) + " km/s";
+
+    return label;
 }
 
 function decimalPlaces(num) {
@@ -12256,8 +12260,11 @@ function getMinMaxVel(fitsData) {
     var vMax = null;
 
     if (has_frequency_info) {
-        vMin = Einstein_relative_velocity(data_band_lo, RESTFRQ);
-        vMax = Einstein_relative_velocity(data_band_hi, RESTFRQ);
+        //no velocity axis without a rest frequency
+        if (RESTFRQ > 0.0) {
+            vMin = Einstein_relative_velocity(data_band_lo, RESTFRQ);
+            vMax = Einstein_relative_velocity(data_band_hi, RESTFRQ);
+        }
         //console.log("setup_axes:", "vMin = ", vMin, "vMax = ", vMax);
     }
     else {
@@ -12308,15 +12315,7 @@ function setup_csv_export(plane_index = previous_plane) {
 
         const c = 299792.458;//speed of light [km/s]
 
-        var deltaV = 0.0;
-
-        try {
-            deltaV = document.getElementById('velocityInput').valueAsNumber;//[km/s]
-        }
-        catch (e) {
-            console.log(e);
-            console.log("USER_DELTAV = ", USER_DELTAV);
-        }
+        var deltaV = get_source_velocity();//[km/s] or redshift z
 
         //convert redshift z to V
         var value = sessionStorage.getItem("redshift");
@@ -13265,13 +13264,11 @@ function x_axis_move(offset) {
 
     //console.log("RESTFRQ:", RESTFRQ);
 
-    var relvel = Einstein_relative_velocity(freq, RESTFRQ);
-
     if (optical_view)
         d3.select("#jvoText").text(Math.round(freq));
 
     if (has_frequency_info)
-        d3.select("#jvoText").text((freq / 1.0e9).toPrecision(7) + " " + 'GHz' + ", " + relvel.toFixed(getVelocityPrecision()) + " km/s");
+        d3.select("#jvoText").text(get_frequency_label(freq));
 
     var modal = document.getElementById('molecularlist');
 
@@ -13443,7 +13440,7 @@ function get_line_frequency() {
 
     var checkbox = document.getElementById('restcheckbox');
 
-    if (checkbox.checked)
+    if (checkbox != null && checkbox.checked)
         freq = relativistic_rest_frequency(freq);
 
     return freq;
@@ -16495,7 +16492,7 @@ function display_molecules() {
 
     var checkbox = document.getElementById('restcheckbox');
 
-    if (checkbox.checked) {
+    if (checkbox != null && checkbox.checked) {
         band_lo = relativistic_rest_frequency(band_lo);
         band_hi = relativistic_rest_frequency(band_hi);
     };
@@ -18045,15 +18042,7 @@ function imageTimeout() {
 
                 const c = 299792.458;//speed of light [km/s]
 
-                var deltaV = 0.0;
-
-                try {
-                    deltaV = document.getElementById('velocityInput').valueAsNumber;//[km/s]
-                }
-                catch (e) {
-                    console.log(e);
-                    console.log("USER_DELTAV = ", USER_DELTAV);
-                }
+                var deltaV = get_source_velocity();//[km/s] or redshift z
 
                 //convert redshift z to V
                 var value = sessionStorage.getItem("redshift");
@@ -18673,15 +18662,7 @@ function pv_contour(left, top, width, height, pvCanvas, flipY, pv_width, pv_heig
 function send_pv_request(x1, y1, x2, y2) {
     var c = 299792.458; //speed of light [km/s]
 
-    var deltaV = 0.0;
-
-    try {
-        deltaV = document.getElementById('velocityInput').valueAsNumber;//[km/s]
-    }
-    catch (e) {
-        console.log(e);
-        console.log("USER_DELTAV = ", USER_DELTAV);
-    }
+    var deltaV = get_source_velocity();//[km/s] or redshift z
 
     //convert redshift z to V
     var value = sessionStorage.getItem("redshift");

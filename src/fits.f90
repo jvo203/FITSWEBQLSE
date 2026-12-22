@@ -5633,6 +5633,8 @@ contains
 
    end subroutine get_spectrum_range_C
 
+   ! converts a range on the spectral axis into (first, last) 1-based channels
+   ! the viewer always sends axis values: [Hz], [m/s], or the header's own units if the axis type is unknown
    subroutine get_spectrum_range(item, frame_start, frame_end, ref_freq, first, last)
       type(dataset), pointer, intent(in) :: item
       real(kind=8), intent(in) :: frame_start, frame_end, ref_freq
@@ -5644,19 +5646,20 @@ contains
       if (item%naxes(3) .le. 1) return
 
       if (item%has_velocity .and. ref_freq .gt. 0.0) then
-         call get_freq2vel_bounds(item, frame_start, frame_end, ref_freq, first, last)
+         ! frequencies on a velocity axis
+         call get_channel_bounds(item, freq2vel(frame_start, ref_freq), freq2vel(frame_end, ref_freq), first, last)
          return
       end if
 
-      if (item%has_frequency .and. ref_freq .gt. 0.0) then
-         call get_frequency_bounds(item, frame_start, frame_end, first, last)
-         return
+      if (item%has_frequency .and. (.not. item%has_velocity)) then
+         ! no valid frequencies: use the whole range
+         if (.not. (frame_start .gt. 0.0 .and. frame_end .gt. 0.0)) then
+            last = item%naxes(3)
+            return
+         end if
       end if
 
-      if (item%has_velocity) then
-         call get_velocity_bounds(item, frame_start, frame_end, first, last)
-         return
-      end if
+      call get_channel_bounds(item, frame_start, frame_end, first, last)
 
    end subroutine get_spectrum_range
 
@@ -5806,155 +5809,53 @@ contains
 
    end subroutine get_frequency_range
 
-   subroutine get_freq2vel_bounds(item, frame_start, frame_end, ref_freq, first, last)
-      type(dataset), pointer, intent(in) :: item
-      real(kind=8), intent(in) :: frame_start, frame_end, ref_freq
-      integer, intent(out) :: first, last
-      integer :: tmp
+   ! the relativistic velocity [m/s]
+   pure real(kind=8) function freq2vel(freq, ref_freq)
+      real(kind=8), intent(in) :: freq, ref_freq
 
       ! the speed of light [m/s]
       real(kind=8), parameter :: c = 299792458.0
-      real(kind=8) :: fRatio, v1, v2, RESTFRQ
-      real(kind=8) :: x1, x2
+      real(kind=8) :: fRatio
 
-      first = 0
-      last = 0
+      fRatio = freq/ref_freq
+      freq2vel = (1.0 - fRatio*fRatio)/(1.0 + fRatio*fRatio)*c
 
-      if (.not. item%header) return
+   end function freq2vel
 
-      if (item%naxes(3) .le. 1) return
+   subroutine get_channel_bounds(item, value_start, value_end, first, last)
+      type(dataset), pointer, intent(in) :: item
+      real(kind=8), intent(in) :: value_start, value_end
+      integer, intent(out) :: first, last
 
-      if ((item%restfrq .le. 0.0) .and. (ref_freq .le. 0.0)) then
-         first = 1
-         last = item%naxes(3)
+      real(kind=8) :: crval3, cdelt3, x1, x2, depth
+
+      ! by default use the whole range
+      first = 1
+      last = item%naxes(3)
+
+      crval3 = item%crval3*item%frame_multiplier
+      cdelt3 = item%cdelt3*item%frame_multiplier
+
+      ! the sign of cdelt3 takes care of descending axes
+      if (abs(cdelt3) .gt. 0.0) then
+         x1 = item%crpix3 + (value_start - crval3)/cdelt3
+         x2 = item%crpix3 + (value_end - crval3)/cdelt3
+      else
          return
       end if
 
-      if (ref_freq .gt. 0.0) then
-         RESTFRQ = ref_freq
-      else
-         RESTFRQ = item%restfrq
-      end if
+      ! an undefined axis (i.e. no CRVAL3 or CRPIX3 in the header) or an invalid request
+      if (ieee_is_nan(x1) .or. ieee_is_nan(x2)) return
 
-      fRatio = frame_start/RESTFRQ
-      v1 = (1.0 - fRatio*fRatio)/(1.0 + fRatio*fRatio)*c
+      ! clamp each end before the integer conversion
+      depth = real(item%naxes(3), kind=8)
+      x1 = max(1.0d0, min(depth, x1))
+      x2 = max(1.0d0, min(depth, x2))
 
-      fRatio = frame_end/RESTFRQ
-      v2 = (1.0 - fRatio*fRatio)/(1.0 + fRatio*fRatio)*c
+      first = nint(min(x1, x2))
+      last = nint(max(x1, x2))
 
-      x1 = item%crpix3 + (v1 - item%crval3*item%frame_multiplier)/(item%cdelt3*item%frame_multiplier)
-      x2 = item%crpix3 + (v2 - item%crval3*item%frame_multiplier)/(item%cdelt3*item%frame_multiplier)
-
-      first = nint(x1)
-      last = nint(x2)
-
-      ! reverse the direction
-      if (item%cdelt3 .lt. 0.0) then
-         first = 1 + item%naxes(3) - first
-         last = 1 + item%naxes(3) - last
-      end if
-
-      ! impose ordering
-      if (last .lt. first) then
-         tmp = first
-         first = last
-         last = tmp
-      end if
-
-      if (first .lt. 1) first = 1
-      if (last .gt. item%naxes(3)) last = item%naxes(3)
-
-      return
-
-   end subroutine get_freq2vel_bounds
-
-   subroutine get_frequency_bounds(item, freq_start, freq_end, first, last)
-      type(dataset), pointer, intent(in) :: item
-      real(kind=8), intent(in) :: freq_start, freq_end
-      integer, intent(out) :: first, last
-      integer :: tmp
-
-      real(kind=8) :: f1, f2, band_lo, band_hi
-
-      first = 0
-      last = 0
-
-      if ((abs(freq_start) .le. epsilon(freq_start)) .or. (abs(freq_end) .le. epsilon(freq_end))) then
-         first = 1
-         last = item%naxes(3)
-         return
-      end if
-
-      f1 = item%crval3*item%frame_multiplier + item%cdelt3*item%frame_multiplier*(1.0 - item%crpix3)
-      f2 = item%crval3*item%frame_multiplier + item%cdelt3*item%frame_multiplier*(item%naxes(3) - item%crpix3)
-
-      band_lo = min(f1, f2)
-      band_hi = max(f1, f2)
-
-      if (item%cdelt3 .gt. 0.0) then
-         first = 1 + nint((freq_start - band_lo)/(band_hi - band_lo)*(item%naxes(3) - 1))
-         last = 1 + nint((freq_end - band_lo)/(band_hi - band_lo)*(item%naxes(3) - 1))
-      else
-         first = 1 + nint((band_hi - freq_start)/(band_hi - band_lo)*(item%naxes(3) - 1))
-         last = 1 + nint((band_hi - freq_end)/(band_hi - band_lo)*(item%naxes(3) - 1))
-      end if
-
-      ! impose ordering
-      if (last .lt. first) then
-         tmp = first
-         first = last
-         last = tmp
-      end if
-
-      if (first .lt. 1) first = 1
-      if (last .gt. item%naxes(3)) last = item%naxes(3)
-
-      return
-
-   end subroutine get_frequency_bounds
-
-   subroutine get_velocity_bounds(item, vel_start, vel_end, first, last)
-      type(dataset), pointer, intent(in) :: item
-      real(kind=8), intent(in) :: vel_start, vel_end
-      integer, intent(out) :: first, last
-      integer :: tmp
-
-      real(kind=8) :: v1, v2, band_lo, band_hi
-
-      first = 0
-      last = 0
-
-      if (.not. item%header) return
-
-      if (item%naxes(3) .le. 1) return
-
-      v1 = item%crval3*item%frame_multiplier + item%cdelt3*item%frame_multiplier*(1.0 - item%crpix3)
-      v2 = item%crval3*item%frame_multiplier + item%cdelt3*item%frame_multiplier*(item%naxes(3) - item%crpix3)
-
-      band_lo = min(v1, v2)
-      band_hi = max(v1, v2)
-
-      if (item%cdelt3 .gt. 0.0) then
-         first = 1 + nint((vel_start - band_lo)/(band_hi - band_lo)*(item%naxes(3) - 1))
-         last = 1 + nint((vel_end - band_lo)/(band_hi - band_lo)*(item%naxes(3) - 1))
-      else
-         first = 1 + nint((band_hi - vel_start)/(band_hi - band_lo)*(item%naxes(3) - 1))
-         last = 1 + nint((band_hi - vel_end)/(band_hi - band_lo)*(item%naxes(3) - 1))
-      end if
-
-      ! impose ordering
-      if (last .lt. first) then
-         tmp = first
-         first = last
-         last = tmp
-      end if
-
-      if (first .lt. 1) first = 1
-      if (last .gt. item%naxes(3)) last = item%naxes(3)
-
-      return
-
-   end subroutine get_velocity_bounds
+   end subroutine get_channel_bounds
 
    subroutine make_image_statistics(item, width, height, pixels, mask, outhist, tone, plane, moments)
       use, intrinsic :: iso_c_binding

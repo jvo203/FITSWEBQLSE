@@ -1853,8 +1853,8 @@ static int parse_received_websocket_stream(websocket_session *session, char *buf
                 pthread_mutex_unlock(&session->stat_mtx);
 
                 // get the video frame index
-                int frame_idx;
-                get_spectrum_range_C(item, frame, frame, ref_freq, &frame_idx, &frame_idx);
+                int frame_idx, last_idx;
+                get_spectrum_range_C(item, frame, frame, ref_freq, &frame_idx, &last_idx);
                 req->frame = frame_idx;
 
                 // printf("[C]::video fps: %d, bitrate: %d, seq_id: %d, keyframe: %d, frame: {%f --> %d}, ref_freq: %f, timestamp: %f\n", fps, bitrate, req->seq_id, req->keyframe, frame, req->frame, ref_freq, req->timestamp);
@@ -2034,8 +2034,8 @@ static int parse_received_websocket_stream(websocket_session *session, char *buf
                     }
 
                     // get the video frame index
-                    int frame_idx;
-                    get_spectrum_range_C(item, frame, frame, ref_freq, &frame_idx, &frame_idx);
+                    int frame_idx, last_idx;
+                    get_spectrum_range_C(item, frame, frame, ref_freq, &frame_idx, &last_idx);
 
                     // skip repeated frames
                     if (frame_idx == _session->last_frame_idx && !req->keyframe)
