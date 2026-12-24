@@ -11,7 +11,7 @@ module fits
 
    ! the number used at the beginning of the binary cache disk file
    ! when the number change is detected the binary cache gets invalidated and rebuilt
-   integer(kind=4), parameter :: MAGIC_NUMBER = 20251021
+   integer(kind=4), parameter :: MAGIC_NUMBER = 20261224
 
    integer(c_int), parameter :: ZFP_HIGH_PRECISION = 16
    integer(c_int), parameter :: ZFP_MEDIUM_PRECISION = 11
@@ -23,6 +23,12 @@ module fits
 
    ! FITS channels are allocated to cluster nodes in blocks
    real, parameter :: GOLDEN_RATIO = (1 + sqrt(5.0))/2
+   ! cluster: the number of cached channels reported to the root, or one of these (see hash_table.h)
+   integer(c_int), parameter :: CACHE_VOTE_NONE = -1, CACHE_VOTE_BUSY = -2, CACHE_VOTE_NOT_CUBE = -3
+
+   ! cluster: the decision made by the root (see hash_table.h)
+   integer(c_int), parameter :: CACHE_USE = 1, CACHE_DISCARD = 2, CACHE_KEEP = 3, CACHE_INDEPENDENT = 4, CACHE_ERROR = 5
+
    integer, parameter :: MAX_CHANNEL_BLOCK = 4 ! 32 ! 16 ! 64 ! 128
 
    type(c_pthread_mutex_t), save :: file_unit_mtx
@@ -456,9 +462,16 @@ module fits
       integer(c_int) :: numLobes
    end type resize_task_t
 
+   ! the leading members of the WCSLIB <struct wcsprm>, only used to read the number of axes
+   type, bind(C) :: wcsprm_head_t
+      integer(c_int) :: flag
+      integer(c_int) :: naxis
+   end type wcsprm_head_t
+
    type dataset
       character(kind=c_char), dimension(:), allocatable :: datasetid
       character(len=:), allocatable :: uri
+      character(len=:), allocatable :: requested_flux ! as passed to <load_fits_file>
       ! the id will be made by hashing the dataset uri
       integer :: unit = -1! a FITS file handle
       integer(kind=8) :: filesize = -1
@@ -677,14 +690,77 @@ module fits
 
       end subroutine rmcache
 
-      ! int remove(const char *file)
-      subroutine remove(file) BIND(C, name='remove')
+      ! void cache_vote_begin(const char *datasetid, int len, void *item);
+      subroutine cache_vote_begin(datasetid, len, item) BIND(C, name='cache_vote_begin')
          use, intrinsic :: ISO_C_BINDING
          implicit none
 
-         character(kind=c_char), intent(in) :: file(*)
+         character(kind=c_char), intent(in) :: datasetid(*)
+         integer(c_int), value :: len
+         type(c_ptr), value :: item
+      end subroutine cache_vote_begin
 
-      end subroutine remove
+      ! int cache_vote_root(const char *datasetid, int len, int count, int depth);
+      integer(c_int) function cache_vote_root(datasetid, len, count, depth) BIND(C, name='cache_vote_root')
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+
+         character(kind=c_char), intent(in) :: datasetid(*)
+         integer(c_int), value :: len, count, depth
+      end function cache_vote_root
+
+      ! uint64_t cache_vote_token();
+      integer(c_int64_t) function cache_vote_token() BIND(C, name='cache_vote_token')
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+      end function cache_vote_token
+
+      ! int cache_vote_client(char *root, char *datasetid, int len, int count, uint64_t token);
+      integer(c_int) function cache_vote_client(root, datasetid, len, count, token) BIND(C, name='cache_vote_client')
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+
+         type(c_ptr), value :: root
+         character(kind=c_char), intent(in) :: datasetid(*)
+         integer(c_int), value :: len, count
+         integer(c_int64_t), value :: token
+      end function cache_vote_client
+
+      ! int cache_write_in_progress(const char *datasetid, int len);
+      integer(c_int) function cache_write_in_progress(datasetid, len) BIND(C, name='cache_write_in_progress')
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+
+         character(kind=c_char), intent(in) :: datasetid(*)
+         integer(c_int), value :: len
+      end function cache_write_in_progress
+
+      ! void dataset_deleted(void *item);
+      subroutine dataset_deleted(item) BIND(C, name='dataset_deleted')
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+
+         type(c_ptr), value :: item
+      end subroutine dataset_deleted
+
+      ! int detach_dataset(const char *datasetid, int len, void *item);
+      integer(c_int) function detach_dataset(datasetid, len, item) BIND(C, name='detach_dataset')
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+
+         character(kind=c_char), intent(in) :: datasetid(*)
+         integer(c_int), value :: len
+         type(c_ptr), value :: item
+      end function detach_dataset
+
+      ! int rename(const char *old, const char *new)
+      integer(c_int) function rename_cache(old, new) BIND(C, name='rename')
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+
+         character(kind=c_char), intent(in) :: old(*), new(*)
+
+      end function rename_cache
 
       ! int rdopen(const char *file);
       integer(c_int) function rdopen(file) BIND(C, name='rdopen')
@@ -1743,15 +1819,23 @@ module fits
 contains
    subroutine close_fits_file(item)
       type(dataset) :: item
-      integer status
+      integer :: status
+      integer(kind=c_int) :: rc
 
       ! there is nothing to do if the FITS file has never been opened
       if (item%unit .eq. -1) return
 
       print *, item%datasetid, ': closing the FITS file unit:', item%unit
 
-      call ftclos(item%unit, status)
-      call ftfiou(item%unit, status)
+      rc = c_pthread_mutex_lock(file_unit_mtx)
+
+      ! CFITSIO does nothing if the status is already positive on entry, which would leak the unit
+      status = 0; call ftclos(item%unit, status)
+      status = 0; call ftfiou(item%unit, status)
+
+      rc = c_pthread_mutex_unlock(file_unit_mtx)
+
+      item%unit = -1
 
    end subroutine close_fits_file
 
@@ -1869,8 +1953,8 @@ contains
       integer :: cache_idx, cache_len, num_cache_entries
       integer(kind=8) :: cache_threshold
 
-      character(len=:), allocatable :: file
-      logical :: file_exists, bSuccess
+      character(len=:), allocatable :: file, tmp_cache
+      logical :: file_exists, bSuccess, bWrite
 
       integer :: i, j, rc, status
       integer :: ios
@@ -1942,6 +2026,8 @@ contains
          ! unlock & destroy the mutex
          rc = c_pthread_mutex_unlock(item%loading_mtx)
          rc = c_pthread_mutex_destroy(item%loading_mtx)
+
+         call dataset_deleted(ptr)
 
          deallocate (item)
          return
@@ -2039,15 +2125,24 @@ contains
          cache_len = cache_len + 1 + size(item%datasetid)
       end if
 
+      ! an interrupted write must never be mistaken for a valid cache: the files go to a temporary directory,
+      ! which is renamed to <cache> only after everything has been written
+      tmp_cache = cache(1:cache_len)//'.tmp'
+
       ! only make a cache for datasets with valid data/image, no errors
       if (get_image_status(ptr) .eq. 1) then
-         ! create a cache directory using the <datasetid> folder name
-         status = mkcache(cache(1:cache_len)//c_null_char)
+         ! the <state> file is written last, a cache without it is incomplete
+         INQUIRE (FILE=cache(1:cache_len)//'/state', EXIST=file_exists)
 
-         if (status .eq. 0) then
-            bSuccess = .true.
-         else
+         if (file_exists) then
+            ! already cached, there is nothing to write
+            status = 0
             bSuccess = .false.
+         else
+            ! write to a temporary directory first, removing any left-overs from an interrupted attempt
+            call rmcache(tmp_cache//c_null_char)
+            status = mkcache(tmp_cache//c_null_char)
+            bSuccess = status .eq. 0
          end if
       else
          ! WARNING: there is no need to remove the cache directory in the current code
@@ -2066,14 +2161,13 @@ contains
 
       index_unit = -1
       data_unit = -1
+      bWrite = bSuccess
 
       ! deallocate compressed memory regions
       if (allocated(item%compressed)) then
 
-         file = cache(1:cache_len)//'/index'
-         INQUIRE (FILE=trim(file), EXIST=file_exists)
-
-         if (.not. file_exists) then
+         if (bSuccess) then
+            file = tmp_cache//'/index'
             open (newunit=index_unit, file=trim(file), status='replace', access='stream',&
             &form='unformatted', IOSTAT=ios, IOMSG=iomsg)
 
@@ -2085,10 +2179,9 @@ contains
             end if
          end if
 
-         file = cache(1:cache_len)//'/data'
-         INQUIRE (FILE=trim(file), EXIST=file_exists)
+         if (bSuccess) then
+            file = tmp_cache//'/data'
 
-         if (.not. file_exists) then
             ! try to open the file for writing
             data_unit = wropen(trim(file)//c_null_char)
 
@@ -2105,7 +2198,8 @@ contains
             ! test if the first plane is allocated (the remaining IQUV channels are probably OK)
             if (associated(item%compressed(i, 1)%ptr)) then
 
-               if (index_unit .ne. -1 .and. data_unit .ne. -1) then
+               ! stop writing after the first error (i.e. a full disk) but keep on releasing the memory
+               if (bSuccess) then
                   ! add an index entry
                   write (unit=index_unit, IOSTAT=ios, IOMSG=iomsg) i
 
@@ -2138,44 +2232,51 @@ contains
       end if
 
       if (index_unit .ne. -1) then
-         if (bSuccess) then
-            close (index_unit)
-         else
-            close (index_unit, status='delete')
-         end if
+         close (index_unit, IOSTAT=ios)
+         if (ios .ne. 0) bSuccess = .false.
       end if
 
       if (data_unit .ge. 0) call closefd(data_unit)
-      if (.not. bSuccess) call remove(trim(file)//c_null_char)
 
-      if (bSuccess) call save_dataset(item, cache(1:cache_len))
+      if (bSuccess) call save_dataset(item, tmp_cache, bSuccess)
+
+      if (bSuccess) then
+         ! replace any incomplete cache with the new one
+         call rmcache(cache(1:cache_len)//c_null_char)
+         bSuccess = rename_cache(tmp_cache//c_null_char, cache(1:cache_len)//c_null_char) .eq. 0
+      end if
+
+      if (bWrite .and. .not. bSuccess) then
+         print *, item%datasetid, ': could not write the cache ', cache(1:cache_len)
+         call rmcache(tmp_cache//c_null_char)
+      end if
 
       ! unlock & destroy the mutex
       rc = c_pthread_mutex_unlock(item%loading_mtx)
       rc = c_pthread_mutex_destroy(item%loading_mtx)
 
+      call dataset_deleted(ptr)
+
       deallocate (item)
    end subroutine delete_dataset
 
-   subroutine save_dataset(item, cache)
+   subroutine save_dataset(item, cache, bSuccess)
       implicit none
 
       type(dataset), pointer, intent(in) :: item
       character(len=*), intent(in) :: cache
+      logical, intent(out) :: bSuccess
 
       character(len=:), allocatable :: file
-      logical :: file_exists, bSuccess
 
       integer :: fileunit
       integer(kind=c_int) :: ios
       integer(kind=c_size_t) :: array_size
       character(256) :: iomsg
 
+      bSuccess = .false.
+
       file = trim(cache)//'/'//'state'
-
-      INQUIRE (FILE=trim(file), EXIST=file_exists)
-
-      if (file_exists) return
 
       open (newunit=fileunit, file=trim(file), status='replace', access='stream', form='unformatted',&
       &IOSTAT=ios, IOMSG=iomsg)
@@ -2562,20 +2663,22 @@ contains
          close (fileunit, status='delete')
       else
          ! close the file
-         close (fileunit)
+         close (fileunit, IOSTAT=ios)
+         if (ios .ne. 0) bSuccess = .false.
       end if
 
       print *, 'serialised ', item%datasetid, ' to ', trim(file), ' (', bSuccess, ')'
 
    end subroutine save_dataset
 
-   subroutine load_dataset(item, cache, root, bSuccess)
+   subroutine load_dataset(item, cache, root, bSuccess, bDamaged)
       implicit none
 
       type(dataset), pointer, intent(inout) :: item
       character(len=*), intent(in) :: cache
       type(c_ptr), intent(in), value :: root
       logical, intent(out) ::  bSuccess
+      logical, intent(out) ::  bDamaged ! the cache exists but it is incomplete or unreadable
 
       character(len=:), allocatable :: file
       logical :: file_exists
@@ -2588,6 +2691,7 @@ contains
       character(256) :: iomsg
 
       bSuccess = .false.
+      bDamaged = .false.
 
       file = trim(cache)//'/'//'state'
 
@@ -2860,9 +2964,6 @@ contains
          call set_progress(item, int(0, kind=8), int(item%naxes(3), kind=8))
       end if
 
-      ! it is safe to set the header flag at this point
-      if (allocated(item%hdr)) call set_header_status(item, .true.)
-
       ! item%dmin
       read (unit=fileunit, IOSTAT=ios) item%dmin(:)
       if (ios .ne. 0) go to 300
@@ -2977,8 +3078,6 @@ contains
       read (unit=fileunit, IOSTAT=ios) item%video
       if (ios .ne. 0) go to 300
 
-      if (allocated(item%pixels) .and. allocated(item%mask)) call set_image_status(item, .true.)
-
       ! item%mean_spectrum
       read (unit=fileunit, IOSTAT=ios) N
       if (ios .ne. 0) go to 300
@@ -3001,6 +3100,15 @@ contains
          if (ios .ne. 0) go to 300
       end if
 
+      ! only datasets with a valid image are ever cached
+      if (.not. (allocated(item%pixels) .and. allocated(item%mask))) go to 300
+
+      ! check the channel files now, before anything is announced to the clients
+      if (item%naxis .gt. 2 .and. depth .gt. 1) then
+         if (.not. is_cube_cache_valid(item, cache, root)) go to 300
+      end if
+
+      ! the header / image flags are left to the caller: the cache might still be rejected by the cluster
       bSuccess = .true.
 
       if (.not. c_associated(root)) then
@@ -3009,7 +3117,73 @@ contains
 
 300   close (fileunit)
 
+      if (.not. bSuccess) then
+         bDamaged = .true.
+
+         ! otherwise the global statistics would not be calculated after reading the FITS file
+         item%video = .false.
+      end if
+
    end subroutine load_dataset
+
+   ! check that the channel files are complete, without reading the channel data
+   logical function is_cube_cache_valid(item, cache, root) result(valid)
+      implicit none
+
+      type(dataset), pointer, intent(in) :: item
+      character(len=*), intent(in) :: cache
+      type(c_ptr), intent(in), value :: root
+
+      type(fixed_block) :: block
+      integer(kind=8) :: index_size, data_size, frame_size
+      integer :: fileunit, ios, i, n, depth, max_planes
+      integer, allocatable :: indices(:)
+      logical, allocatable :: found(:)
+
+      valid = .false.
+
+      depth = item%naxes(3)
+      max_planes = 1
+      if (item%is_stokes) max_planes = min(4, item%naxes(4))
+
+      ! the size is -1 if a file does not exist
+      INQUIRE (FILE=cache//'/index', SIZE=index_size)
+      INQUIRE (FILE=cache//'/data', SIZE=data_size)
+
+      if (index_size .lt. 0 .or. data_size .lt. 0) return
+      if (mod(index_size, 4_8) .ne. 0 .or. index_size/4 .gt. depth) return
+
+      n = int(index_size/4)
+
+      ! a single node holds all the channels, a cluster node only some of them
+      if (.not. c_associated(root) .and. get_cluster_size() .eq. 0 .and. n .ne. depth) return
+
+      ! the dimensions are rounded up to whole blocks
+      frame_size = int((item%naxes(1) + DIM - 1)/DIM, kind=8)*int((item%naxes(2) + DIM - 1)/DIM, kind=8)&
+      &*int(storage_size(block)/8, kind=8)
+
+      if (data_size .ne. frame_size*n*max_planes) return
+
+      allocate (indices(n), found(depth))
+      found = .false.
+
+      open (newunit=fileunit, file=cache//'/index', status='old', action='read', access='stream', form='unformatted',&
+      & IOSTAT=ios)
+      if (ios .ne. 0) return
+
+      read (unit=fileunit, IOSTAT=ios) indices
+      close (fileunit)
+      if (ios .ne. 0) return
+
+      ! each channel must be valid and appear only once
+      do i = 1, n
+         if (indices(i) .lt. 1 .or. indices(i) .gt. depth) return
+         if (found(indices(i))) return
+         found(indices(i)) = .true.
+      end do
+
+      valid = .true.
+   end function is_cube_cache_valid
 
    subroutine load_cube(item, cache, root, bSuccess)
       use :: iso_fortran_env, only:FILE_STORAGE_SIZE
@@ -3036,7 +3210,7 @@ contains
       ! OpenMP
       integer :: max_threads
       integer(c_int) :: counter
-      logical thread_bSuccess
+      logical thread_bSuccess, frame_bSuccess
 
       integer(kind=4) :: n, m ! input dimensions
 
@@ -3129,7 +3303,7 @@ contains
       thread_bSuccess = .true.
 
       !$omp PARALLEL DEFAULT(SHARED) SHARED(item, indices)&
-      !$omp& PRIVATE(tid, i, k, file, frame, ios, array_size)&
+      !$omp& PRIVATE(tid, i, k, frame, ios, array_size, frame_bSuccess)&
       !$omp& REDUCTION(.and.:thread_bSuccess)&
       !$omp& REDUCTION(+:counter)&
       !$omp& NUM_THREADS(max_threads)
@@ -3137,6 +3311,7 @@ contains
       do i = 1, n
          ! tid = 1 + OMP_GET_THREAD_NUM()
          frame = indices(i)
+         frame_bSuccess = .true.
 
          do k = 1, max_planes
             ! allocate space for compressed data
@@ -3150,15 +3325,19 @@ contains
 
             ! abort upon a read error
             if (ios .ne. 0) then
-               print *, "error deserialising channel", frame, "plane", k, 'from a data file ', trim(file), ' : ', trim(iomsg)
+               print *, "error deserialising channel", frame, "plane", k, 'from a data file ', trim(file)
 
                deallocate (item%compressed(frame, k)%ptr)
                nullify (item%compressed(frame, k)%ptr)
 
                thread_bSuccess = .false.
+               frame_bSuccess = .false.
                cycle
             end if
          end do
+
+         ! a missing channel must not count towards the progress, or else the dataset would be declared complete
+         if (.not. frame_bSuccess) cycle
 
          ! increment the thread progress counter
          counter = counter + 1
@@ -3712,7 +3891,7 @@ contains
       call c_f_pointer(ptr, item)
 
       ! lock the mutex
-      rc = c_pthread_mutex_unlock(item%progress_mtx)
+      rc = c_pthread_mutex_lock(item%progress_mtx)
 
       if (item%total .gt. 0) then
          get_progress = 100.0*real(item%progress)/real(item%total)
@@ -3862,12 +4041,18 @@ contains
 
    end subroutine get_channel_range_C
 
-   subroutine notify_root(ptr, root) BIND(C, name='notify_root')
+   subroutine notify_root(ptr, root, dir, dir_len) BIND(C, name='notify_root')
       type(C_PTR), intent(in), value :: ptr, root
+      integer(kind=c_size_t), intent(in), value :: dir_len
+      character(kind=c_char), dimension(dir_len), intent(in) :: dir
 
       type(dataset), pointer :: item
       integer :: i
-      integer(kind=c_int) :: counter, rc
+      integer(kind=c_int) :: counter, rc, channels, decision
+
+      ! copies, valid after deleting the dataset
+      character(kind=c_char), dimension(:), allocatable :: datasetid
+      character(len=:), allocatable :: uri, flux
 
       if (.not. c_associated(ptr)) return
       call c_f_pointer(ptr, item)
@@ -3908,8 +4093,34 @@ contains
          if (associated(item%compressed(i, 1)%ptr)) counter = counter + 1
       end do
 
-      ! submit a progress report to the root node
-      call submit_progress_counter(item, counter, root)
+      ! tell the root which channels are already here
+      channels = counter
+      if (get_error_status(ptr) .eq. 1) channels = CACHE_VOTE_NONE
+
+      decision = cache_vote_client(root, item%datasetid, size(item%datasetid), channels, cache_vote_token())
+
+      if (decision .eq. CACHE_DISCARD .and. allocated(item%uri) .and. allocated(item%requested_flux)) then
+         ! the channels are going to be shared out again
+         datasetid = item%datasetid
+         uri = item%uri
+         flux = item%requested_flux
+
+         ! do not write the discarded channels to the cache
+         item%cache = .false.
+
+         rc = c_pthread_mutex_unlock(item%loading_mtx)
+
+         ! do not access <item> from now on
+         if (detach_dataset(datasetid, size(datasetid), ptr) .eq. 1) then
+            call load_dataset_or_fits(datasetid, size(datasetid, kind=c_size_t), uri, len(uri, kind=c_size_t),&
+            & flux, len(flux, kind=c_size_t), root, dir, dir_len, .true.)
+         end if
+
+         return
+      end if
+
+      ! submit a progress report to the root node (unless these channels have already been reported)
+      if (decision .eq. CACHE_USE .or. decision .eq. CACHE_INDEPENDENT) call submit_progress_counter(item, counter, root)
 
       ! unlock the loading mutex
       rc = c_pthread_mutex_unlock(item%loading_mtx)
@@ -4153,6 +4364,51 @@ contains
       character(kind=c_char), dimension(datasetid_len), intent(in) :: datasetid
       character(kind=c_char), dimension(filepath_len), intent(in) :: filepath
       character(kind=c_char), dimension(flux_len), intent(in) :: flux
+      type(c_ptr), intent(in), value :: root
+      integer(kind=c_size_t), intent(in), value :: dir_len
+      character(kind=c_char), dimension(dir_len), intent(in) :: dir
+
+      call load_dataset_or_fits(datasetid, datasetid_len, filepath, filepath_len, flux, flux_len, root, dir, dir_len, .false.)
+
+   end subroutine load_fits_file
+
+   ! remove a dataset from all the levels of the (local) cache
+   subroutine remove_cached_dataset(datasetid, dir)
+      implicit none
+
+      character(kind=c_char), dimension(:), intent(in) :: datasetid, dir
+
+      character(len=:), allocatable :: path
+      integer :: i
+
+      path = ''
+
+      do i = 1, size(dir) + 1
+         if (i .le. size(dir)) then
+            if (dir(i) .ne. ':') then
+               path = path//dir(i)
+               cycle
+            end if
+         end if
+
+         if (len(path) .gt. 0) call rmcache(path//'/'//transfer(datasetid, repeat(' ', size(datasetid)))//c_null_char)
+         path = ''
+      end do
+
+   end subroutine remove_cached_dataset
+
+   ! <discard>: the root has already decided to discard the cache
+   subroutine load_dataset_or_fits(datasetid, datasetid_len, filepath, filepath_len, flux, flux_len, root,&
+   & dir, dir_len, discard)
+      use, intrinsic :: iso_c_binding
+      implicit none
+
+      logical, intent(in) :: discard
+
+      integer(kind=c_size_t), intent(in), value :: datasetid_len, filepath_len, flux_len
+      character(kind=c_char), dimension(datasetid_len), intent(in) :: datasetid
+      character(kind=c_char), dimension(filepath_len), intent(in) :: filepath
+      character(kind=c_char), dimension(flux_len), intent(in) :: flux
 
       ! the pointer will be passed back to C when requesting FITS file channel ranges
       ! from the root node and submitting results to the cluster root
@@ -4169,7 +4425,12 @@ contains
       integer :: cache_idx, cache_len
 
       integer :: i, rc
-      logical :: bSuccess
+      logical :: bSuccess, bDamaged, bCluster
+
+      ! cluster
+      integer(kind=c_int) :: channels, decision
+      integer(kind=c_int64_t) :: token
+      integer(kind=8) :: index_size
 
       type(dataset), pointer :: item
 
@@ -4212,6 +4473,7 @@ contains
       item%progress = 0
       item%elapsed = 0
       allocate (item%uri, source=strFilename) ! is it needed ?
+      allocate (item%requested_flux, source=strFlux)
       call set_ok_status(item, .false.)
       call set_error_status(item, .false.)
       call set_header_status(item, .false.)
@@ -4222,6 +4484,11 @@ contains
       ! re-set the timeout timer
       call system_clock(item%timestamp)
 
+      bCluster = c_associated(root) .or. get_cluster_size() .gt. 0
+
+      ! the other nodes can start reporting as soon as the dataset becomes visible
+      if (bCluster .and. .not. c_associated(root)) call cache_vote_begin(item%datasetid, size(item%datasetid), c_loc(item))
+
       call insert_dataset(item%datasetid, size(item%datasetid), c_loc(item))
 
       ! start the timer
@@ -4231,8 +4498,27 @@ contains
 
       cache_idx = 1
       cache_len = 0
+      bSuccess = .false.
+      bDamaged = .false.
+      decision = CACHE_INDEPENDENT
+      token = 0
 
-      do while (cache_idx .lt. dir_len)
+      if (discard) decision = CACHE_DISCARD
+
+      if (bCluster) then
+         token = cache_vote_token()
+
+         ! the dataset might have only just expired, wait until its cache has been written
+         do while (cache_write_in_progress(item%datasetid, size(item%datasetid)) .ne. 0)
+            if (c_associated(root) .and. .not. discard) then
+               rc = cache_vote_client(root, item%datasetid, size(item%datasetid), CACHE_VOTE_BUSY, token)
+            end if
+
+            call msleep(250)
+         end do
+      end if
+
+      do while (cache_idx .lt. dir_len .and. .not. discard)
          ! try each successive cache
          cache_len = 0
 
@@ -4265,13 +4551,61 @@ contains
          print *, 'trying a cache file: ', cache(1:cache_len)
 
          ! try each cache directory
-         call load_dataset(item, cache(1:cache_len), root, bSuccess)
+         call load_dataset(item, cache(1:cache_len), root, bSuccess, bDamaged)
 
          if (bSuccess) exit
+
+         if (bDamaged) then
+            print *, '[WARNING] a damaged cache: ', cache(1:cache_len)
+
+            call rmcache(cache(1:cache_len)//c_null_char)
+         end if
       end do
 
+      ! each cluster node caches different channels: re-reading the FITS file on just one node would duplicate
+      ! the channels held by the others, so either all the nodes use their caches or none of them does
+      if (bCluster .and. .not. discard) then
+         channels = CACHE_VOTE_NONE
+
+         if (bSuccess) then
+            if (item%naxis .eq. 1 .or. item%naxis .eq. 2 .or. item%naxes(3) .eq. 1) then
+               channels = CACHE_VOTE_NOT_CUBE
+            else
+               ! already validated by <load_dataset>
+               INQUIRE (FILE=cache(1:cache_len)//'/index', SIZE=index_size)
+               channels = int(index_size/4, kind=c_int)
+            end if
+         end if
+
+         if (c_associated(root)) then
+            decision = cache_vote_client(root, item%datasetid, size(item%datasetid), channels, token)
+         else
+            decision = cache_vote_root(item%datasetid, size(item%datasetid), channels, item%naxes(3))
+         end if
+
+         print *, item%datasetid, ': cached channels:', channels, ', cluster decision:', decision
+      end if
+
+      if (bCluster .and. decision .eq. CACHE_DISCARD) then
+         call remove_cached_dataset(datasetid, dir)
+
+         bSuccess = .false.
+
+         ! otherwise the global statistics would not be calculated after reading the FITS file
+         item%video = .false.
+      end if
+
+      if (bSuccess .and. decision .ne. CACHE_ERROR) then
+         ! everything else needed by the clients is already in place
+         if (allocated(item%hdr)) call set_header_status(item, .true.)
+         call set_image_status(item, .true.)
+      end if
+
       ! if the cache file cannot be found / read, use the underlying FITS file
-      if (.not. bSuccess) then
+      if (decision .eq. CACHE_ERROR) then
+         print *, 'CRITICAL ERROR: the cluster nodes do not hold all the channels of ', item%datasetid
+         bSuccess = .false.
+      else if (.not. bSuccess) then
          call read_fits_file(item, strFilename, strFlux, root, bSuccess)
       else
          !if (item%naxis .eq. 2 .or. item%naxes(3) .eq. 1) then
@@ -4280,6 +4614,13 @@ contains
          else
             ! if it's a 3D cube restore the channel information too
             call load_cube(item, cache(1:cache_len), root, bSuccess)
+
+            if (.not. bSuccess) then
+               ! the FITS file will be used the next time the dataset is opened (by all the cluster nodes)
+               call rmcache(cache(1:cache_len)//c_null_char)
+
+               if (c_associated(root)) call submit_read_error(root, item%datasetid, size(item%datasetid))
+            end if
          end if
       end if
 
@@ -4312,7 +4653,7 @@ contains
       ! unlock the loading mutex
       rc = c_pthread_mutex_unlock(item%loading_mtx)
 
-   end subroutine load_fits_file
+   end subroutine load_dataset_or_fits
 
    subroutine parse_fits_header(item, unit, naxis, naxes, bitpix)
       implicit none
@@ -4963,6 +5304,12 @@ contains
       readwrite = 0
       call ftopen(unit, filename, readwrite, blocksize, status)
 
+      if (status .ne. 0) then
+         ! free the unit before another thread can obtain it, and forget it so that it is not closed again later
+         rc = 0; call ftfiou(unit, rc)
+         item%unit = -1
+      end if
+
       rc = c_pthread_mutex_unlock(file_unit_mtx)
 
       if (status .ne. 0) then
@@ -5234,11 +5581,15 @@ contains
                   readwrite = 0
                   call ftopen(unit, filename, readwrite, blocksize, status)
 
+                  ! free the unit before another thread can obtain it
+                  if (status .ne. 0) then
+                     rc = 0; call ftfiou(unit, rc)
+                  end if
+
                   rc = c_pthread_mutex_unlock(file_unit_mtx)
 
                   if (status .ne. 0) then
                      print *, 'thread ', i, ': error opening '//filename
-                     status = 0; call ftfiou(unit, status)
                      cycle
                   end if
 
@@ -5773,7 +6124,8 @@ contains
       real(kind=8), intent(out) :: cdelt3
 
       if (item%has_velocity) then
-         cdelt3 = item%cdelt3*item%frame_multiplier/1000.0
+         ! the channel width [km/s]: always positive, otherwise descending velocity axes would flip the sign of the intensities
+         cdelt3 = abs(item%cdelt3*item%frame_multiplier/1000.0)
       else
          cdelt3 = 1.0
       end if
@@ -7417,22 +7769,36 @@ contains
       real(kind=c_float), intent(in) :: x, y
       real(kind=c_double), intent(out) :: ra, dec
 
-      real(kind=c_double) :: pixcrd(2), imgcrd(2), phi(2), theta(2), world(2)
-      integer(kind=c_int) :: STATUS, STAT(2)
+      type(wcsprm_head_t), pointer :: head
+      real(kind=c_double), allocatable :: pixcrd(:), imgcrd(:), world(:)
+      real(kind=c_double) :: phi(1), theta(1)
+      integer(kind=c_int) :: STATUS, STAT(1), naxis
+
+      ! N/A by default
+      ra = ieee_value(0.0, ieee_quiet_nan)
+      dec = ieee_value(0.0, ieee_quiet_nan)
+
+      if (.not. c_associated(wcs)) return
+      call c_f_pointer(wcs, head)
+
+      naxis = head%naxis
+      if (naxis .lt. 2) return
+
+      ! wcsp2s reads / writes *ALL* the axes in the FITS header (i.e. 3 or 4 for data cubes), not just the first two
+      allocate (pixcrd(naxis), imgcrd(naxis), world(naxis))
 
       ! wcslib uses 1-indexing for pixel coordinates
-      pixcrd = (/real(x, kind=c_double), real(y, kind=c_double)/) ! FORTRAN is 1-indexed
+      pixcrd = 1.0d0 ! the first channel / polarisation
+      pixcrd(1) = real(x, kind=c_double) ! FORTRAN is 1-indexed
+      pixcrd(2) = real(y, kind=c_double)
 
       ! print *, 'pixcrd = ', pixcrd
-      STATUS = WCSP2S(wcs, 1, 2, pixcrd, imgcrd, phi, theta, world, STAT)
+      STATUS = WCSP2S(wcs, 1, naxis, pixcrd, imgcrd, phi, theta, world, STAT)
       ! print *, STATUS, STAT, 'world = ', world
 
       if (STATUS .eq. 0) then
          ra = world(1)
          dec = world(2)
-      else
-         ra = ieee_value(0.0, ieee_quiet_nan)
-         dec = ieee_value(0.0, ieee_quiet_nan)
       end if
 
    end subroutine pix2sky
@@ -7718,13 +8084,11 @@ contains
 
       RELAX = 2**20 - 1 ! WCSHDR_all
       CTRL = 2
-      IERR = 0
 
-      ! an emergency override due to a bug in WCSLIB??? a bug in an older gcc 11.4??? a bug in the CentOS Stream 9???
-      if (IERR .eq. 0) then
-         IERR = WCSPIH(item%hdr, NKEYRC, RELAX, CTRL, NREJECT, NWCS, WCSP)
-         print *, 'WCSPIH: ', IERR, NREJECT, NWCS
+      IERR = WCSPIH(item%hdr, NKEYRC, RELAX, CTRL, NREJECT, NWCS, WCSP)
+      print *, 'WCSPIH: ', IERR, NREJECT, NWCS
 
+      IF (IERR .EQ. 0) THEN
          call pix2sky(WCSP, cx, cy, lng, lat)
 
          ! beam_width
@@ -7754,9 +8118,10 @@ contains
 
          ! convert from radians to degrees
          beam_height = AngularDistance(ra1, dec1, ra2, dec2)*rad2deg
-      end if
 
-      IF (IERR .NE. 0) THEN
+         ! Free the WCSPRM structs and the memory allocated for them.
+         STATUS = WCSVFREE(NWCS, WCSP)
+      ELSE
          print *, 'WCSPIH error: ', IERR
 
          ! a backup method
@@ -7765,9 +8130,6 @@ contains
          call pix_to_world(item, cx + rx, cy + ry, ra2, dec2)
          beam_width = abs(ra2 - ra1) ! [deg]
          beam_height = abs(dec2 - dec1) ! [deg]
-      ELSE
-         ! Free the WCSPRM structs and the memory allocated for them.
-         STATUS = WCSVFREE(NWCS, WCSP)
       END IF
 
       print *, 'lng: ', lng, ', lat: ', lat, ', beam_width: ', beam_width, ', beam_height: ', beam_height

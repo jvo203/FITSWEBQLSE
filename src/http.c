@@ -74,6 +74,16 @@ extern options_t options; // <options> is defined in main.c
 
 #include "mongoose.h" // mg_url_encode
 
+// append "name=value&" to a URL, with the value URL-encoded
+static void append_url_param(GString *url, const char *name, const char *value)
+{
+    size_t len = strlen(value);
+    char enc[URL_ENCODED_SIZE(len)];
+    size_t enc_len = mg_url_encode(value, len, enc, sizeof(enc));
+
+    g_string_append_printf(url, "%s=%.*s&", name, (int)enc_len, enc);
+}
+
 // uuid_tは16バイト配列
 #ifndef uuid_t
 typedef unsigned char uuid_t[16];
@@ -193,7 +203,9 @@ extern void load_fits_header(char *datasetid, size_t datasetid_len, char *filepa
 extern void read_fits_header(void *item, int unit, size_t filesize);
 extern void load_fits_file(char *datasetid, size_t datasetid_len, char *filepath, size_t filepath_len, char *flux, size_t flux_len, char *root, char *dir, size_t len);
 extern void process_frame(void *item, int frame, int plane, float *data, float *pixels, bool *mask, int64_t npixels, int noplanes);
-extern void notify_root(void *item, char *root);
+extern void notify_root(void *item, char *root, char *dir, size_t dir_len);
+uint64_t cache_vote_token();
+int cache_vote_client(char *root, char *datasetid, int len, int count, uint64_t token);
 extern void set_error_status_C(void *item, bool status);
 extern void set_read_error(void *item);
 extern int get_read_error(void *item);
@@ -2358,6 +2370,51 @@ static enum MHD_Result on_http_connection(void *cls,
             return http_not_found(connection);
     }
 
+    // sent between cluster nodes by cache_vote_client()
+    if (strstr(url, "/cache_vote/") != NULL)
+    {
+        const char *datasetId = strrchr(url, '/') + 1;
+
+        char *node = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "node");
+        char *token = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "token");
+        char *count = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "count");
+
+        if (node == NULL || token == NULL || count == NULL)
+            return http_bad_request(connection);
+
+        int decision = CACHE_PENDING;
+        void *item = get_dataset(datasetId);
+
+        if (item != NULL)
+        {
+            decision = cache_vote_submit(datasetId, node, strtoull(token, NULL, 10), atoi(count));
+
+            if (decision == CACHE_ERROR)
+            {
+                printf("[C] the cluster node %s has lost its channels of '%s'.\n", node, datasetId);
+                set_error_status_C(item, true);
+            }
+        }
+        else if (!dataset_exists(datasetId)) // a <NULL> entry is created prior to loading the FITS file
+            return http_not_found(connection);
+
+        char json[64];
+        snprintf(json, sizeof(json), "{\"decision\":%d}", decision);
+
+        struct MHD_Response *response = MHD_create_response_from_buffer(strlen(json), (void *)json, MHD_RESPMEM_MUST_COPY);
+
+        if (response == NULL)
+            return MHD_NO;
+
+        MHD_add_response_header(response, "Cache-Control", "no-store");
+        MHD_add_response_header(response, "Content-Type", "application/json; charset=utf-8");
+
+        enum MHD_Result ret = MHD_queue_response(connection, MHD_HTTP_OK, response);
+        MHD_destroy_response(response);
+
+        return ret;
+    }
+
     // a FITS channel range POST request (sent between cluster nodes by fetch_channel_range())
     if (strstr(url, "/range/") != NULL)
     {
@@ -2626,9 +2683,8 @@ static enum MHD_Result on_http_connection(void *cls,
                 datasetId = (char **)realloc(datasetId, va_count * sizeof(char *));
                 datasetId[va_count - 1] = strdup(tmp);
 
-                char enc[256];
-
                 GString *value = g_string_new(tmp);
+                char enc[URL_ENCODED_SIZE(value->len)];
 
                 mg_url_encode(value->str, value->len, enc, sizeof(enc) - 1);
 
@@ -2643,9 +2699,8 @@ static enum MHD_Result on_http_connection(void *cls,
             datasetId = (char **)malloc(sizeof(char *));
             datasetId[0] = strdup(tmp);
 
-            char enc[256];
-
             GString *value = g_string_new(tmp);
+            char enc[URL_ENCODED_SIZE(value->len)];
 
             mg_url_encode(value->str, value->len, enc, sizeof(enc) - 1);
 
@@ -4557,9 +4612,8 @@ static enum MHD_Result on_http_connection(void *cls,
 
             if (directory != NULL)
             {
-                char enc[256];
-
                 GString *value = g_string_new(directory);
+                char enc[URL_ENCODED_SIZE(value->len)];
 
                 mg_url_encode(value->str, value->len, enc, sizeof(enc) - 1);
 
@@ -4570,9 +4624,8 @@ static enum MHD_Result on_http_connection(void *cls,
 
             if (extension != NULL)
             {
-                char enc[256];
-
                 GString *value = g_string_new(extension);
+                char enc[URL_ENCODED_SIZE(value->len)];
 
                 mg_url_encode(value->str, value->len, enc, sizeof(enc) - 1);
 
@@ -4597,9 +4650,8 @@ static enum MHD_Result on_http_connection(void *cls,
                     datasetId = (char **)realloc(datasetId, va_count * sizeof(char *));
                     datasetId[va_count - 1] = strdup(tmp);
 
-                    char enc[256];
-
                     GString *value = g_string_new(tmp);
+                    char enc[URL_ENCODED_SIZE(value->len)];
 
                     mg_url_encode(value->str, value->len, enc, sizeof(enc) - 1);
 
@@ -4616,9 +4668,8 @@ static enum MHD_Result on_http_connection(void *cls,
                 datasetId = (char **)malloc(sizeof(char *));
                 datasetId[0] = strdup(tmp);
 
-                char enc[256];
-
                 GString *value = g_string_new(tmp);
+                char enc[URL_ENCODED_SIZE(value->len)];
 
                 mg_url_encode(value->str, value->len, enc, sizeof(enc) - 1);
 
@@ -4648,9 +4699,8 @@ static enum MHD_Result on_http_connection(void *cls,
                     datasetId = (char **)realloc(datasetId, va_count * sizeof(char *));
                     datasetId[va_count - 1] = strdup(tmp);
 
-                    char enc[256];
-
                     GString *value = g_string_new(tmp);
+                    char enc[URL_ENCODED_SIZE(value->len)];
 
                     mg_url_encode(value->str, value->len, enc, sizeof(enc) - 1);
 
@@ -4667,9 +4717,8 @@ static enum MHD_Result on_http_connection(void *cls,
                 datasetId = (char **)malloc(sizeof(char *));
                 datasetId[0] = strdup(tmp);
 
-                char enc[256];
-
                 GString *value = g_string_new(tmp);
+                char enc[URL_ENCODED_SIZE(value->len)];
 
                 mg_url_encode(value->str, value->len, enc, sizeof(enc) - 1);
 
@@ -4750,9 +4799,8 @@ static enum MHD_Result on_http_connection(void *cls,
 
                     if (item == NULL)
                     {
-                        char enc[256];
-
                         GString *value = g_string_new(fname);
+                        char enc[URL_ENCODED_SIZE(value->len)];
 
                         mg_url_encode(value->str, value->len, enc, sizeof(enc) - 1);
 
@@ -4761,10 +4809,10 @@ static enum MHD_Result on_http_connection(void *cls,
                         g_string_free(value, TRUE);
 
                         if (directory != NULL)
-                            g_string_append_printf(uri, "dir=%s&", directory);
+                            append_url_param(uri, "dir", directory);
 
                         if (extension != NULL)
-                            g_string_append_printf(uri, "ext=%s&", extension);
+                            append_url_param(uri, "ext", extension);
                     }
                 }
             }
@@ -4801,16 +4849,16 @@ static enum MHD_Result on_http_connection(void *cls,
         char *table = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "table");
 
         if (view != NULL)
-            g_string_append_printf(uri, "view=%s&", view);
+            append_url_param(uri, "view", view);
 
         if (flux != NULL)
-            g_string_append_printf(uri, "flux=%s&", flux);
+            append_url_param(uri, "flux", flux);
 
         if (db != NULL)
-            g_string_append_printf(uri, "db=%s&", db);
+            append_url_param(uri, "db", db);
 
         if (table != NULL)
-            g_string_append_printf(uri, "table=%s&", table);
+            append_url_param(uri, "table", table);
 
         // remove the last '&' from uri
         if (uri->str[uri->len - 1] == '&')
@@ -6244,7 +6292,7 @@ void *handle_notify_request(void *ptr)
         goto quit_notify_request;
 
     // call FORTRAN
-    notify_root(item, req->root);
+    notify_root(item, req->root, options.cache, strlen(options.cache));
 
 quit_notify_request:
     free(req->datasetid);
@@ -6894,7 +6942,7 @@ void submit_read_error(char *root, char *datasetid, int len)
     int progress = -1;
 
     // html-encode the datasetid
-    char id[3 * len + 8];
+    char id[URL_ENCODED_SIZE(len)];
     size_t id_len = mg_url_encode(datasetid, len, id, sizeof(id));
 
     CURL *curl = curl_easy_init();
@@ -6926,6 +6974,86 @@ void submit_read_error(char *root, char *datasetid, int len)
     curl_easy_cleanup(curl);
     free(chunk.memory);
     g_string_free(url, TRUE);
+}
+
+uint64_t cache_vote_token()
+{
+    return ((uint64_t)g_random_int() << 32) | g_random_int();
+}
+
+// report the number of cached channels to the root node, then wait for its decision (apart from CACHE_VOTE_BUSY)
+int cache_vote_client(char *root, char *datasetid, int len, int count, uint64_t token)
+{
+    if (root == NULL)
+        return CACHE_INDEPENDENT;
+
+    // html-encode the datasetid and the address of this node
+    const char *self = (options.root != NULL) ? options.root : "";
+    char id[URL_ENCODED_SIZE(len)];
+    char node[URL_ENCODED_SIZE(strlen(self))];
+    size_t id_len = mg_url_encode(datasetid, len, id, sizeof(id));
+    size_t node_len = mg_url_encode(self, strlen(self), node, sizeof(node));
+
+    CURL *curl = curl_easy_init();
+
+    if (curl == NULL)
+        return CACHE_ERROR;
+
+    GString *url = g_string_new("http://");
+    g_string_append_printf(url, "%s:%" PRIu16 "/cache_vote/%.*s?node=%.*s&token=%" PRIu64 "&count=%d", root, options.http_port, (int)id_len, id, (int)node_len, node, token, count);
+
+    curl_easy_setopt(curl, CURLOPT_URL, url->str);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+
+    int decision = CACHE_PENDING;
+    gint64 last_reply = g_get_monotonic_time();
+
+    while (decision == CACHE_PENDING)
+    {
+        struct MemoryStruct chunk = {.memory = malloc(1), .size = 0};
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void *)&chunk);
+
+        long http_code = 0;
+        double val = CACHE_PENDING;
+        CURLcode res = curl_easy_perform(curl);
+
+        if (res == CURLE_OK)
+            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+
+        bool ok = res == CURLE_OK && http_code == 200 && mjson_get_number(chunk.memory, chunk.size, "$.decision", &val);
+        free(chunk.memory);
+
+        // still busy: the caller will be back
+        if (count == CACHE_VOTE_BUSY)
+            break;
+
+        if (ok)
+        {
+            last_reply = g_get_monotonic_time();
+            decision = (int)val;
+
+            if (decision == CACHE_PENDING)
+                usleep(100000); // 100 ms
+        }
+        else
+        {
+            // the root forwards a request before registering the dataset itself, so an early 404 is to be expected
+            if (g_get_monotonic_time() - last_reply > 15 * G_USEC_PER_SEC)
+            {
+                fprintf(stderr, "[C] cache_vote_client: no decision from the root: %s, HTTP code %ld\n", curl_easy_strerror(res), http_code);
+                decision = CACHE_ERROR;
+            }
+            else
+                usleep(100000); // 100 ms
+        }
+    }
+
+    curl_easy_cleanup(curl);
+    g_string_free(url, TRUE);
+
+    return decision;
 }
 
 void fetch_channel_range(char *root, char *datasetid, int len, int *start, int *end, int *no_planes, int stride, int *status, float *frame_min, float *frame_max, float *frame_median, float *mean_spectrum, float *integrated_spectrum)
@@ -6965,7 +7093,7 @@ void fetch_channel_range(char *root, char *datasetid, int len, int *start, int *
     }
 
     // html-encode the datasetid
-    char _id[2 * len];
+    char _id[URL_ENCODED_SIZE(len)];
     size_t _len = mg_url_encode(datasetid, len, _id, sizeof(_id) - 1);
 
     // a POST buffer
@@ -7136,7 +7264,7 @@ int submit_progress(char *root, char *datasetid, int len, int progress)
         return 0;
 
     // html-encode the datasetid
-    char _id[2 * len];
+    char _id[URL_ENCODED_SIZE(len)];
     size_t _len = mg_url_encode(datasetid, len, _id, sizeof(_id) - 1);
 
     int counter = 0; // by default return 0, i.e. no progress could be submitted to the cluster root
@@ -8859,7 +8987,7 @@ void *fetch_global_statistics(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[3 * req->len];
+    char datasetid[URL_ENCODED_SIZE(req->len)];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -9044,7 +9172,7 @@ void *fetch_video_frame(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[3 * req->len];
+    char datasetid[URL_ENCODED_SIZE(req->len)];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -9199,7 +9327,7 @@ void *fetch_polarisation(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[3 * req->len];
+    char datasetid[URL_ENCODED_SIZE(req->len)];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -9348,7 +9476,7 @@ void *fetch_inner_dimensions(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[3 * req->len];
+    char datasetid[URL_ENCODED_SIZE(req->len)];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -9494,7 +9622,7 @@ void *fetch_pv_diagram(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[3 * req->len];
+    char datasetid[URL_ENCODED_SIZE(req->len)];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -9638,7 +9766,7 @@ void *fetch_realtime_image_spectrum(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[3 * req->len];
+    char datasetid[URL_ENCODED_SIZE(req->len)];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -9854,7 +9982,7 @@ void *fetch_realtime_image_moments(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[3 * req->len];
+    char datasetid[URL_ENCODED_SIZE(req->len)];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -10064,7 +10192,7 @@ void *fetch_image(void *ptr)
     multi_handle = curl_multi_init();
 
     // html-encode the datasetid
-    char datasetid[3 * req->len];
+    char datasetid[URL_ENCODED_SIZE(req->len)];
     size_t len = mg_url_encode(req->datasetid, req->len, datasetid, sizeof(datasetid) - 1);
 
     for (i = 0, iterator = cluster; iterator; iterator = iterator->next)
@@ -10198,7 +10326,7 @@ void *http_propagate_timeout(void *user)
     size_t idlen = strlen(id);
 
     // html-encode the datasetid
-    char datasetid[2 * idlen];
+    char datasetid[URL_ENCODED_SIZE(idlen)];
     size_t len = mg_url_encode(id, idlen, datasetid, sizeof(datasetid) - 1);
 
     CURL *handles[handle_count];

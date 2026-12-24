@@ -8,6 +8,10 @@
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
 
+// the buffer size for mg_url_encode(): up to three bytes per character (%XX) plus the spare room it insists on,
+// otherwise it gives up and returns 0
+#define URL_ENCODED_SIZE(len) (3 * (size_t)(len) + 8)
+
 #include <zlib.h>
 
 /* CHUNK is the size of the memory chunk used by the zlib & other routines. */

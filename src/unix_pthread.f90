@@ -26,7 +26,7 @@ module unix_pthread
 #elif defined (__macOS__)
 
    integer, parameter :: PTHREAD_SIZE = 8176    ! 8176 Bytes.
-   integer, parameter :: PTHREAD_MUTEX_SIZE = 56    ! 56 Bytes.
+   integer, parameter :: PTHREAD_MUTEX_SIZE = 64    ! 64 Bytes (an 8-byte signature + 56 opaque bytes).
 
 #endif
 
