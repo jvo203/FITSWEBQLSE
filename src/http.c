@@ -3979,6 +3979,7 @@ static enum MHD_Result on_http_connection(void *cls,
     if (strstr(url, "/pv/") != NULL)
     {
         int x1, y1, x2, y2, first, last, npoints;
+        int plane = 1;
 
         int status;
         int pipefd[2];
@@ -4033,6 +4034,11 @@ static enum MHD_Result on_http_connection(void *cls,
             return http_bad_request(connection);
         else
             last = atoi(laststr);
+
+        char *planestr = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "plane");
+
+        if (planestr != NULL)
+            plane = atoi(planestr);
 
         char *npointsstr = (char *)MHD_lookup_connection_value(connection, MHD_GET_ARGUMENT_KIND, "npoints");
 
@@ -4096,6 +4102,7 @@ static enum MHD_Result on_http_connection(void *cls,
             req->y2 = y2;
             req->first = first;
             req->last = last;
+            req->plane = plane;
             req->npoints = npoints;
 
             req->fd = pipefd[1];
@@ -9629,7 +9636,7 @@ void *fetch_pv_diagram(void *ptr)
     {
         GString *url = g_string_new("http://");
         g_string_append_printf(url, "%s:", (char *)iterator->data);
-        g_string_append_printf(url, "%" PRIu16 "/pv/%.*s?x1=%d&y1=%d&x2=%d&y2=%d&first=%d&last=%d&npoints=%d", options.http_port, (int)len, datasetid, req->x1, req->y1, req->x2, req->y2, req->first, req->last, req->npoints);
+        g_string_append_printf(url, "%" PRIu16 "/pv/%.*s?x1=%d&y1=%d&x2=%d&y2=%d&first=%d&last=%d&plane=%d&npoints=%d", options.http_port, (int)len, datasetid, req->x1, req->y1, req->x2, req->y2, req->first, req->last, req->plane, req->npoints);
         // printf("[C] URL: '%s'\n", url->str);
 
         // set the individual URL

@@ -10657,11 +10657,11 @@ contains
       type(cluster_pv_request_f), pointer :: req
 
       integer(c_int) :: x1, x2, y1, y2
-      integer :: frame, plane, first, last, length, npoints, max_threads, max_planes
-      real :: dx, dy, t, dt
+      integer :: frame, plane, first, last, length, npoints, i, max_threads, max_planes
 
       integer :: prev_x, prev_y, cur_x, cur_y
-      integer, dimension(2) :: pos, prev_pos
+      integer, dimension(2) :: pos
+      integer, allocatable :: points(:, :)
       real(kind=8) :: cdelt3
 
       ! a decompression cache
@@ -10730,70 +10730,54 @@ contains
 
       print *, 'x1:', x1, 'y1:', y1, 'x2:', x2, 'y2:', y2
 
-      dx = abs(x2 - x1) + 1
-      dy = abs(y2 - y1) + 1
-      dt = 1.0/sqrt(dx**2 + dy**2)/100.0 ! sample the line with a fine granularity
-
-      print *, 'dx:', dx, 'dy:', dy, 'dt:', dt
-
-      ! walk through the points along the line
-      npoints = 0
-      t = 1.0 ! the cluster version starts at the end of the line
-      prev_x = 0
-      prev_y = 0
-      prev_pos = 0
-
-      do while (t .ge. 0.0)
-         pos = line(t, x1, y1, x2, y2)
-
-         if (.not. all(pos .eq. prev_pos)) then
-            prev_pos = pos
-            npoints = npoints + 1
-            ! print *, 'npoints', npoints, 'pos:', pos
-
-            if (npoints .gt. req%npoints) exit ! we have more than enough points
-
-            cur_x = 1 + (pos(1) - 1)/DIM
-            cur_y = 1 + (pos(2) - 1)/DIM
-
-            if (cur_x .ne. prev_x .or. cur_y .ne. prev_y) then
-               ! print *, '[cluster_] decompressing a fixed block @ cur_x:', cur_x, 'cur_y:', cur_y
-               prev_x = cur_x
-               prev_y = cur_y
-
-               ! decompress fixed blocks in parallel
-               !$omp PARALLEL DEFAULT(SHARED) SHARED(item)&
-               !$omp& PRIVATE(frame, max_exp)&
-               !$omp& NUM_THREADS(max_threads)
-               !$omp DO
-               do frame = first, last
-                  ! skip frames for which there is no data on this node
-                  if (.not. associated(item%compressed(frame, plane)%ptr)) cycle
-
-                  max_exp = int(item%compressed(frame, plane)%ptr(cur_x, cur_y)%common_exp)
-                  x(1:DIM, 1:DIM, frame) = dequantize(item%compressed(frame, plane)%ptr(cur_x, cur_y)%mantissa,&
-                  & max_exp, significant_bits)
-               end do
-               !$omp END DO
-               !$omp END PARALLEL
-            end if
-
-            ! get the spectrum for each frame
-            do frame = first, last
-               ! skip frames for which there is no data on this node
-               if (.not. associated(item%compressed(frame, plane)%ptr)) cycle
-
-               ! this faster implementation uses a decompression cache
-               pv(npoints, frame) = real(x(pos(1) - (cur_x - 1)*DIM, pos(2) - (cur_y - 1)*DIM, frame)*cdelt3, kind=4)
-            end do
-         end if
-
-         t = t - dt ! reversed line traversing order (from 1 to 0)
-      end do
+      ! use exactly the same points as the root node
+      call get_line_points(x1, y1, x2, y2, points, npoints)
 
       if (npoints .ne. req%npoints) then
          print *, 'NPOINTS MISMATCH!!! npoints:', npoints, 'req%npoints:', req%npoints
       end if
+
+      prev_x = 0
+      prev_y = 0
+
+      ! traverse the points backwards, the same as the root node
+      do i = 1, min(npoints, req%npoints)
+         pos(:) = points(:, npoints + 1 - i)
+
+         cur_x = 1 + (pos(1) - 1)/DIM
+         cur_y = 1 + (pos(2) - 1)/DIM
+
+         if (cur_x .ne. prev_x .or. cur_y .ne. prev_y) then
+            ! print *, '[cluster_] decompressing a fixed block @ cur_x:', cur_x, 'cur_y:', cur_y
+            prev_x = cur_x
+            prev_y = cur_y
+
+            ! decompress fixed blocks in parallel
+            !$omp PARALLEL DEFAULT(SHARED) SHARED(item)&
+            !$omp& PRIVATE(frame, max_exp)&
+            !$omp& NUM_THREADS(max_threads)
+            !$omp DO
+            do frame = first, last
+               ! skip frames for which there is no data on this node
+               if (.not. associated(item%compressed(frame, plane)%ptr)) cycle
+
+               max_exp = int(item%compressed(frame, plane)%ptr(cur_x, cur_y)%common_exp)
+               x(1:DIM, 1:DIM, frame) = dequantize(item%compressed(frame, plane)%ptr(cur_x, cur_y)%mantissa,&
+               & max_exp, significant_bits)
+            end do
+            !$omp END DO
+            !$omp END PARALLEL
+         end if
+
+         ! get the spectrum for each frame
+         do frame = first, last
+            ! skip frames for which there is no data on this node
+            if (.not. associated(item%compressed(frame, plane)%ptr)) cycle
+
+            ! this faster implementation uses a decompression cache
+            pv(i, frame) = real(x(pos(1) - (cur_x - 1)*DIM, pos(2) - (cur_y - 1)*DIM, frame)*cdelt3, kind=4)
+         end do
+      end do
 
       ! free the decompression cache
       deallocate (x)
@@ -11045,7 +11029,7 @@ contains
       tone%black = req%black
       tone%white = req%white
       tone%sensitivity = req%sensitivity
-      tone%slope = tone%slope
+      tone%slope = req%slope
 
       ! always allocate the pixels
       allocate (pixels(req%width, req%height))
@@ -11652,6 +11636,7 @@ contains
 
                fetch_req%keyframe = req%keyframe
                fetch_req%frame = req%frame(tid)
+               fetch_req%plane = req%plane(tid)
                fetch_req%fill = req%fill
 
                fetch_req%flux = req%flux
@@ -12207,6 +12192,49 @@ contains
       line(2) = nint(y1 + t*(y2 - y1))
    end function line
 
+   ! enumerate the pixels along the line from (x1, y1) to (x2, y2)
+   ! needs to be shared by all the cluster nodes: rounding makes the points depend on the direction of the traversal
+   subroutine get_line_points(x1, y1, x2, y2, points, npoints)
+      implicit none
+
+      integer, intent(in) :: x1, y1, x2, y2
+      integer, allocatable, intent(out) :: points(:, :)
+      integer, intent(out) :: npoints
+
+      real :: dx, dy, dp, t, dt
+      integer :: capacity
+      integer, dimension(2) :: pos, prev_pos
+
+      dx = abs(x2 - x1) + 1
+      dy = abs(y2 - y1) + 1
+      dp = sqrt(dx**2 + dy**2)
+      dt = 1.0/dp/100.0 ! sample the line with a fine granularity
+
+      ! over-allocate the points array
+      capacity = ceiling(2*dp)
+      allocate (points(2, capacity))
+
+      npoints = 0
+      t = 0.0
+      prev_pos = 0
+
+      do while (t .le. 1.0)
+         pos = line(t, x1, y1, x2, y2)
+
+         if (.not. all(pos .eq. prev_pos)) then
+            prev_pos = pos
+            npoints = npoints + 1
+            points(:, npoints) = pos(:)
+         end if
+
+         t = t + dt
+
+         ! break the loop if capacity is exceeded
+         if (npoints .ge. capacity) exit
+      end do
+
+   end subroutine get_line_points
+
    recursive subroutine ws_pv_request(user) BIND(C, name='ws_pv_request')
       use omp_lib
       use :: unix_pthread
@@ -12224,11 +12252,10 @@ contains
       type(c_ptr) :: pid
       integer(kind=c_int) :: rc
 
-      integer :: frame, first, last, length, capacity, npoints, i, j, max_threads, plane, max_planes
-      real :: dx, dy, dp, t, dt
+      integer :: frame, first, last, length, npoints, i, j, max_threads, plane, max_planes
       integer(c_int) :: x1, x2, y1, y2
       integer :: prev_x, prev_y, cur_x, cur_y
-      integer, dimension(2) :: pos, prev_pos
+      integer, dimension(2) :: pos
       integer, allocatable :: points(:, :)
       real(kind=8) :: cdelt3
 
@@ -12305,39 +12332,10 @@ contains
 
       print *, 'x1:', x1, 'y1:', y1, 'x2:', x2, 'y2:', y2
 
-      dx = abs(x2 - x1) + 1
-      dy = abs(y2 - y1) + 1
-      dp = sqrt(dx**2 + dy**2)
-      dt = 1.0/dp/100.0 ! sample the line with a fine granularity
+      ! enumerate the points along the line
+      call get_line_points(x1, y1, x2, y2, points, npoints)
 
-      print *, 'dx:', dx, 'dy:', dy, 'dp:', dp, 'dt:', dt
-
-      ! over-allocate the points array
-      capacity = ceiling(2*dp)
-      allocate (points(2, capacity))
-
-      ! first enumerate points along the line
-      npoints = 0
-      t = 0.0
-      prev_pos = 0
-
-      do while (t .le. 1.0)
-         pos = line(t, x1, y1, x2, y2)
-
-         if (.not. all(pos .eq. prev_pos)) then
-            prev_pos = pos
-            npoints = npoints + 1
-            points(:, npoints) = pos(:)
-            ! print *, 'npoints', npoints, 'pos:', pos
-         end if
-
-         t = t + dt
-
-         ! break the loop if capacity is exceeded
-         if (npoints .ge. capacity) exit
-      end do
-
-      print *, 'npoints:', npoints, 'capacity:', capacity
+      print *, 'npoints:', npoints
 
       ! there will be at least one point
       ! allocate the pv array using an appropriate astronomical orientation convention
@@ -12582,11 +12580,10 @@ contains
       type(c_ptr) :: pid
       integer(kind=c_int) :: rc
 
-      integer :: frame, first, last, length, i, j, max_threads, capacity, plane, max_planes
-      real :: dx, dy, dp, t, dt
+      integer :: frame, first, last, length, i, j, max_threads, plane, max_planes
       integer(c_int) :: x1, x2, y1, y2
       integer :: prev_x, prev_y, cur_x, cur_y
-      integer, dimension(2) :: pos, prev_pos
+      integer, dimension(2) :: pos
       integer, allocatable :: points(:, :)
       real(kind=8) :: cdelt3
 
@@ -12639,39 +12636,10 @@ contains
 
       print *, 'x1:', x1, 'y1:', y1, 'x2:', x2, 'y2:', y2
 
-      dx = abs(x2 - x1) + 1
-      dy = abs(y2 - y1) + 1
-      dp = sqrt(dx**2 + dy**2)
-      dt = 1.0/dp/100.0 ! sample the line with a fine granularity
+      ! enumerate the points along the line
+      call get_line_points(x1, y1, x2, y2, points, npoints)
 
-      print *, 'dx:', dx, 'dy:', dy, 'dp:', dp, 'dt:', dt
-
-      ! over-allocate the points array
-      capacity = ceiling(2*dp)
-      allocate (points(2, capacity))
-
-      ! first enumerate points along the line
-      npoints = 0
-      t = 0.0
-      prev_pos = 0
-
-      do while (t .le. 1.0)
-         pos = line(t, x1, y1, x2, y2)
-
-         if (.not. all(pos .eq. prev_pos)) then
-            prev_pos = pos
-            npoints = npoints + 1
-            points(:, npoints) = pos(:)
-            ! print *, 'npoints', npoints, 'pos:', pos
-         end if
-
-         t = t + dt
-
-         ! break the loop if capacity is exceeded
-         if (npoints .ge. capacity) exit
-      end do
-
-      print *, 'npoints:', npoints, 'capacity:', capacity
+      print *, 'npoints:', npoints
 
       ! there will be at least one point
       ! allocate the pv array using an appropriate astronomical orientation convention

@@ -253,6 +253,7 @@ struct http_pv_diagram_request
     int y2;
     int first;
     int last;
+    int plane;
 
     // output
     float *pv;
