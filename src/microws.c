@@ -2493,6 +2493,16 @@ upgrade_handler(void *cls,
     }
 }
 
+// single and composite video requests alike: both structures begin with the same fields, including <flux>
+static void free_video_request(void *item)
+{
+    if (item == NULL)
+        return;
+
+    free(((struct video_request *)item)->flux);
+    free(item);
+}
+
 void free_queue_item(gpointer item)
 {
     if (item == NULL)
@@ -2802,7 +2812,7 @@ on_ws_connection(void *cls,
                 session->ws_ring = (struct ring_buffer *)malloc(sizeof(struct ring_buffer));
 
                 if (session->ws_ring != NULL)
-                    init_ring_buffer(session->ws_ring, 64);
+                    init_ring_buffer(session->ws_ring, 64, free);
 
                 pthread_mutex_unlock(&session->ws_mtx);
 
@@ -2829,7 +2839,7 @@ on_ws_connection(void *cls,
                 session->video_ring = (struct ring_buffer *)malloc(sizeof(struct ring_buffer));
 
                 if (session->video_ring != NULL)
-                    init_ring_buffer(session->video_ring, 64);
+                    init_ring_buffer(session->video_ring, 64, free_video_request);
 
                 pthread_mutex_unlock(&session->video_mtx);
 
@@ -2856,7 +2866,7 @@ on_ws_connection(void *cls,
                 session->pv_ring = (struct ring_buffer *)malloc(sizeof(struct ring_buffer));
 
                 if (session->pv_ring != NULL)
-                    init_ring_buffer(session->pv_ring, 8);
+                    init_ring_buffer(session->pv_ring, 8, free);
 
                 pthread_mutex_unlock(&session->pv_mtx);
 
@@ -4436,14 +4446,15 @@ void *ws_image_spectrum_response(void *ptr)
     if (n < 0)
         printf("[C] PIPE_END_WITH_ERROR\n");
 
-    // <offset> contains the number of valid bytes in <buf> max_planes
-    if (offset < sizeof(uint32_t))
-        goto free_image_spectrum_mem;
-
     websocket_session *session = resp->session;
 
     if (session == NULL)
         goto free_image_spectrum_mem;
+
+    // <offset> contains the number of valid bytes in <buf> max_planes
+    // (there is no data for 2D images, the session still needs to be released)
+    if (offset < sizeof(uint32_t))
+        goto free_image_spectrum_session;
 
     size_t read_offset = 0; // a 'read' cursor into <buf>
 

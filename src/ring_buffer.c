@@ -3,7 +3,7 @@
 
 #include "ring_buffer.h"
 
-void init_ring_buffer(struct ring_buffer *rb, int capacity)
+void init_ring_buffer(struct ring_buffer *rb, int capacity, void (*free_item)(void *))
 {
     if (rb == NULL)
         return;
@@ -11,6 +11,7 @@ void init_ring_buffer(struct ring_buffer *rb, int capacity)
     rb->start = 0;
     rb->end = 0;
     rb->capacity = 0;
+    rb->free_item = free_item;
 
     if (capacity <= 0)
         return;
@@ -51,7 +52,7 @@ void delete_ring_buffer(struct ring_buffer *rb)
             if (rb->data[i] != NULL)
             {
                 printf("[C] freeing ring buffer data at position %d.\n", i);
-                free(rb->data[i]);
+                rb->free_item(rb->data[i]);
             }
 
         free(rb->data);
@@ -71,7 +72,7 @@ void ring_put(struct ring_buffer *rb, void *item)
 
     // first delete any existing data so that there are no memory leaks
     if (rb->data[rb->end] != NULL)
-        free(rb->data[rb->end]);
+        rb->free_item(rb->data[rb->end]);
 
     // put (overwrite) the new data
     rb->data[rb->end++] = item;

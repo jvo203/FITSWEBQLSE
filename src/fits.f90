@@ -7950,7 +7950,7 @@ contains
       if (.not. c_associated(user)) return
       call c_f_pointer(user, req)
 
-      if (.not. c_associated(req%ptr)) return
+      if (.not. c_associated(req%ptr)) goto 8000
       call c_f_pointer(req%ptr, item)
 
       print *, 'CSV spectrum for ', item%datasetid,&
@@ -8246,6 +8246,8 @@ contains
 
       if (.not. c_associated(req%ptr)) then
          call release_session(req%session) ! decrement the session reference counter
+         nullify (req) ! disassociate the FORTRAN pointer from the C memory region
+         call free(user) ! release C memory
          return
       end if
       call c_f_pointer(req%ptr, item)
@@ -10994,10 +10996,10 @@ contains
       if (.not. c_associated(user)) return
       call c_f_pointer(user, req)
 
-      if (.not. c_associated(req%ptr)) return
+      if (.not. c_associated(req%ptr)) goto 6000
       call c_f_pointer(req%ptr, item)
 
-      if (.not. c_associated(req%flux)) return
+      if (.not. c_associated(req%flux)) goto 6000
       call c_f_pointer(req%flux, flux, [req%len])
 
       if (.not. is_video_request_valid(item, req%frame, req%plane, req%width, req%height, req%downsize)) goto 6000
@@ -11063,8 +11065,8 @@ contains
       type(video_request_f), pointer :: req
 
       type(video_fetch_f), allocatable, target :: fetch_req
-      type(video_response_f), pointer :: resp => null()
-      type(polarisation_request_f), pointer :: pol_req => null()
+      type(video_response_f), pointer :: resp
+      type(polarisation_request_f), pointer :: pol_req
       type(c_ptr) :: pid, pol_pid
       integer(kind=c_int) :: rc, pol_rc
 
@@ -11080,6 +11082,9 @@ contains
       integer(8) :: start_t, finish_t, crate, cmax
       real(c_float) :: elapsed
 
+      ! no initialisation in the declarations: it would make the pointers shared between threads (an implicit SAVE)
+      nullify (item, resp, pol_req, pixels, mask, flux)
+
       ! start the timer
       call system_clock(count=start_t, count_rate=crate, count_max=cmax)
 
@@ -11088,16 +11093,14 @@ contains
 
       if (.not. c_associated(req%ptr)) then
          call release_session(req%session) ! video thread counter
-         call release_session(req%session) ! polarisation thread counter
-         return
+         goto 5000
       else
          call c_f_pointer(req%ptr, item)
       end if
 
       if (.not. c_associated(req%flux)) then
          call release_session(req%session) ! video thread counter
-         call release_session(req%session) ! polarisation thread counter
-         return
+         goto 5000
       else
          call c_f_pointer(req%flux, flux, [req%len])
       end if
@@ -11189,8 +11192,11 @@ contains
 
          ! skip invalid frames (not found on other cluster nodes)
          if (.not. fetch_req%valid) then
+            deallocate (pixels)
+            deallocate (mask)
+
             call release_session(req%session) ! video thread counter
-            goto 5000
+            goto 4000
          end if
       else
          call get_video_frame(item, req%frame, req%plane, req%fill, tone, pixels, mask, req%width, req%height, req%downsize)
@@ -11227,10 +11233,12 @@ contains
          call release_session(req%session) ! decrement the session reference counter
       end if
 
-      ! join a polarisation thread
-      if (item%is_stokes .and. size(item%compressed, 2) .gt. 1) then
-         pol_rc = my_pthread_join(pol_pid)
-         if (pol_rc .ne. 0) print *, 'my_pthread_join failed with pol_rc:', pol_rc
+      ! join a polarisation thread (it uses the session and the dataset)
+4000  if (associated(pol_req)) then
+         if (pol_rc .eq. 0) then
+            pol_rc = my_pthread_join(pol_pid)
+            if (pol_rc .ne. 0) print *, 'my_pthread_join failed with pol_rc:', pol_rc
+         end if
 
          ! deallocate the memory
          deallocate (pol_req)
@@ -11297,7 +11305,7 @@ contains
       if (.not. c_associated(user)) return
       call c_f_pointer(user, req)
 
-      if (.not. c_associated(req%ptr)) return
+      if (.not. c_associated(req%ptr)) goto 10000
       call c_f_pointer(req%ptr, item)
 
       if (.not. allocated(item%compressed)) goto 10000
@@ -11533,7 +11541,7 @@ contains
       real, parameter :: u = 7.5
 
       type(composite_video_request_f), pointer :: req
-      type(composite_video_response_f), pointer :: resp => null()
+      type(composite_video_response_f), pointer :: resp
       integer(kind=c_int) :: resp_rc
       character(kind=c_char), pointer :: flux(:)
 
@@ -11554,6 +11562,8 @@ contains
 
       if (.not. c_associated(req%flux)) then
          call release_session(req%session) ! decrement the session reference counter
+         nullify (req) ! disassociate the FORTRAN pointer from the C memory region
+         call free(user) ! release C memory
          return
       else
          call c_f_pointer(req%flux, flux, [req%len])
@@ -12233,7 +12243,7 @@ contains
 
       type(dataset), pointer :: item
       type(pv_request_f), pointer :: req
-      type(pv_response_f), pointer :: resp => null()
+      type(pv_response_f), pointer :: resp
 
       ! cluster
       type(pv_request_t), target :: cluster_req
@@ -12253,7 +12263,7 @@ contains
       ! the maximum exponent
       integer :: max_exp
 
-      real(kind=c_float), pointer, contiguous :: pv(:, :) => null()
+      real(kind=c_float), pointer, contiguous :: pv(:, :)
       real(kind=c_float), allocatable, target :: cluster_pv(:, :)
       integer(kind=8) :: npixels
       real(kind=c_float) :: pmin, pmax, pmean, pstd
@@ -12262,15 +12272,23 @@ contains
       ! image downscaling
       real :: scale
       integer :: img_width, img_height
-      real(kind=c_float), pointer :: pixels(:, :) => null()
+      real(kind=c_float), pointer :: pixels(:, :)
 
       ! timing
       real(kind=8) :: t1, t2
 
+      ! no initialisation in the declarations: it would make the pointers shared between threads (an implicit SAVE)
+      nullify (resp, pv, pixels)
+
       if (.not. c_associated(user)) return
       call c_f_pointer(user, req)
 
-      if (.not. c_associated(req%ptr(1))) return
+      if (.not. c_associated(req%ptr(1))) then
+         call release_session(req%session) ! decrement the session reference counter
+         nullify (req) ! disassociate the FORTRAN pointer from the C memory region
+         call free(user) ! release C memory
+         return
+      end if
       call c_f_pointer(req%ptr(1), item)
 
       ! print *, 'P-V diagram for ', item%datasetid,&
@@ -12941,7 +12959,12 @@ contains
          return
       end if
 
-      if (.not. c_associated(req%ptr)) return
+      if (.not. c_associated(req%ptr)) then
+         if (req%fd .ne. -1) call close_pipe(req%fd)
+         nullify (req) ! disassociate the FORTRAN pointer from the C memory region
+         call free(user) ! release C memory
+         return
+      end if
       call c_f_pointer(req%ptr, item)
 
       print *, 'ws_image_spectrum for ', item%datasetid,&
@@ -13337,7 +13360,12 @@ contains
       if (.not. c_associated(user)) return
       call c_f_pointer(user, req)
 
-      if (.not. c_associated(req%ptr)) return
+      if (.not. c_associated(req%ptr)) then
+         if (req%fd .ne. -1) call close_pipe(req%fd)
+         nullify (req) ! disassociate the FORTRAN pointer from the C memory region
+         call free(user) ! release C memory
+         return
+      end if
       call c_f_pointer(req%ptr, item)
 
       print *, 'moment map request for ', item%datasetid,&

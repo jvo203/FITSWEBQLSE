@@ -10,13 +10,14 @@ struct ring_buffer
     volatile int end;
     volatile int capacity;
     void **data;
+    void (*free_item)(void *); // releases the items that have not been collected with ring_get()
     // void *data[RING_BUFFER_SIZE];
 
     // a mutex to protect read/write
     pthread_mutex_t ring_mtx;
 };
 
-void init_ring_buffer(struct ring_buffer *rb, int capacity);
+void init_ring_buffer(struct ring_buffer *rb, int capacity, void (*free_item)(void *));
 void delete_ring_buffer(struct ring_buffer *rb);
 void ring_put(struct ring_buffer *rb, void *item);
 void *ring_get(struct ring_buffer *rb);

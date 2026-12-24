@@ -2844,6 +2844,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (NULL == response)
         {
+            close(pipefd[0]);
             close(pipefd[1]);
 
             // deallocate datasetId
@@ -2940,6 +2941,10 @@ static enum MHD_Result on_http_connection(void *cls,
                 else
                 {
                     close(pipefd[1]);
+
+                    for (int i = 0; i < va_count; i++)
+                        free(creq->datasetId[i]);
+                    free(creq->datasetId);
                     free(creq);
                     free(req);
                 }
@@ -3022,6 +3027,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
             if (response == NULL)
             {
+                close(pipefd[0]);
                 close(pipefd[1]);
                 return http_internal_server_error(connection);
             }
@@ -3054,7 +3060,10 @@ static enum MHD_Result on_http_connection(void *cls,
                 if (stat == 0)
                     pthread_detach(tid);
                 else
+                {
                     close(pipefd[1]);
+                    free(args);
+                }
             }
             else
                 close(pipefd[1]);
@@ -3107,6 +3116,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
             if (response == NULL)
             {
+                close(pipefd[0]);
                 close(pipefd[1]);
                 return http_internal_server_error(connection);
             }
@@ -3139,7 +3149,10 @@ static enum MHD_Result on_http_connection(void *cls,
                 if (stat == 0)
                     pthread_detach(tid);
                 else
+                {
                     close(pipefd[1]);
+                    free(args);
+                }
             }
             else
                 close(pipefd[1]);
@@ -3229,6 +3242,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (NULL == response)
         {
+            close(pipefd[0]);
             close(pipefd[1]);
             return http_internal_server_error(connection);
         }
@@ -3728,6 +3742,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (NULL == response)
         {
+            close(pipefd[0]);
             close(pipefd[1]);
             return http_internal_server_error(connection);
         }
@@ -3919,6 +3934,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (NULL == response)
         {
+            close(pipefd[0]);
             close(pipefd[1]);
             return http_internal_server_error(connection);
         }
@@ -4070,6 +4086,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (NULL == response)
         {
+            close(pipefd[0]);
             close(pipefd[1]);
             return http_internal_server_error(connection);
         }
@@ -4171,6 +4188,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (NULL == response)
         {
+            close(pipefd[0]);
             close(pipefd[1]);
             return http_internal_server_error(connection);
         }
@@ -4361,6 +4379,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (NULL == response)
         {
+            close(pipefd[0]);
             close(pipefd[1]);
             return http_internal_server_error(connection);
         }
@@ -4418,6 +4437,7 @@ static enum MHD_Result on_http_connection(void *cls,
             else
             {
                 close(pipefd[1]);
+                free(req->flux);
                 free(req);
             }
         }
@@ -4496,6 +4516,7 @@ static enum MHD_Result on_http_connection(void *cls,
 
         if (NULL == response)
         {
+            close(pipefd[0]);
             close(pipefd[1]);
             return http_internal_server_error(connection);
         }
@@ -6470,7 +6491,11 @@ void *handle_composite_download_request_tar(void *ptr)
 
         struct download_request *req = (struct download_request *)malloc(sizeof(struct download_request));
         if (req == NULL)
+        {
+            close(pipefd[0]);
+            close(pipefd[1]);
             continue;
+        }
 
         req->x1 = composite_req->req->x1;
         req->x2 = composite_req->req->x2;
@@ -6730,7 +6755,11 @@ void *handle_composite_download_request_tar_gz(void *ptr)
 
         struct download_request *req = (struct download_request *)malloc(sizeof(struct download_request));
         if (req == NULL)
+        {
+            close(pipefd[0]);
+            close(pipefd[1]);
             continue;
+        }
 
         req->x1 = composite_req->req->x1;
         req->x2 = composite_req->req->x2;
