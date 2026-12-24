@@ -735,6 +735,14 @@ module fits
          integer(c_int), value :: len
       end function cache_write_in_progress
 
+      ! int cache_write_deferred(void *item);
+      integer(c_int) function cache_write_deferred(item) BIND(C, name='cache_write_deferred')
+         use, intrinsic :: ISO_C_BINDING
+         implicit none
+
+         type(c_ptr), value :: item
+      end function cache_write_deferred
+
       ! void dataset_deleted(void *item);
       subroutine dataset_deleted(item) BIND(C, name='dataset_deleted')
          use, intrinsic :: ISO_C_BINDING
@@ -1976,6 +1984,11 @@ contains
 
       if (item%ref .gt. 0) then
          print *, item%datasetid, ': dataset has ', item%ref, ' reference(s), not deleting it.'
+
+         ! an expired dataset held by a session: by the time it is released the other cluster nodes might have
+         ! shared out the channels again, so these ones must not end up in the cache
+         if (cache_write_deferred(ptr) .ne. 0 .and. get_cluster_size() .gt. 0) item%cache = .false.
+
          rc = c_pthread_mutex_unlock(item%ref_mtx)
          rc = c_pthread_mutex_unlock(item%loading_mtx)
          return

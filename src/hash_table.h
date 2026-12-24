@@ -43,6 +43,7 @@ void cache_vote_begin(const char *datasetid, int len, void *item);
 int cache_vote_submit(const char *datasetid, const char *node, uint64_t token, int count);
 int cache_vote_root(const char *datasetid, int len, int count, int depth);
 int cache_write_in_progress(const char *datasetid, int len);
+int cache_write_deferred(void *item);
 void dataset_deleted(void *item);
 int detach_dataset(const char *datasetid, int len, void *item);
 // returns true if the dataset is already in the table, restarting its cache timeout (under the table lock)

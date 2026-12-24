@@ -49,6 +49,11 @@ struct cache_vote
 // guards both <writers> and <votes>; may be taken while holding datasets_mtx, never the other way round
 static pthread_mutex_t cache_mtx = PTHREAD_MUTEX_INITIALIZER;
 static GSList *writers = NULL;
+
+// set while the current thread is releasing a dataset it has removed from the hash table
+static __thread bool expiring = false;
+
+static void free_expired_data(gpointer item);
 static GHashTable *votes = NULL;
 
 static void free_cache_vote(gpointer ptr)
@@ -92,11 +97,9 @@ int cache_write_in_progress(const char *datasetid, int len)
     return found;
 }
 
-// called by FORTRAN when a dataset is really gone and its cache (if any) has been written
-void dataset_deleted(void *item)
+// has to be called with cache_mtx locked
+static bool remove_cache_writer(void *item)
 {
-    pthread_mutex_lock(&cache_mtx);
-
     for (GSList *it = writers; it != NULL; it = it->next)
     {
         struct cache_writer *writer = (struct cache_writer *)it->data;
@@ -106,9 +109,34 @@ void dataset_deleted(void *item)
             writers = g_slist_delete_link(writers, it);
             g_free(writer->id);
             g_free(writer);
-            break;
+            return true;
         }
     }
+
+    return false;
+}
+
+// called by FORTRAN when a dataset is still being referenced after a release. If this is the release that follows its
+// removal from the hash table, somebody else (i.e. an idle WebSocket session) is holding the dataset and nobody should
+// wait for its cache, it might take hours. Returns 1 if that is the case, 0 for all the other (ordinary) releases.
+int cache_write_deferred(void *item)
+{
+    if (!expiring)
+        return 0;
+
+    pthread_mutex_lock(&cache_mtx);
+    bool found = remove_cache_writer(item);
+    pthread_mutex_unlock(&cache_mtx);
+
+    return found ? 1 : 0;
+}
+
+// called by FORTRAN when a dataset is really gone and its cache (if any) has been written
+void dataset_deleted(void *item)
+{
+    pthread_mutex_lock(&cache_mtx);
+
+    remove_cache_writer(item);
 
     if (votes != NULL)
     {
@@ -446,7 +474,7 @@ void *delete_hash_data(void *arg)
             else
                 free(stolen_key);
 
-            free_hash_data(stolen_value);
+            free_expired_data(stolen_value);
         }
     }
 
@@ -486,12 +514,20 @@ void *delete_hash_data_no_timeout(void *arg)
         if (steal)
         {
             free(stolen_key);
-            free_hash_data(stolen_value);
+            free_expired_data(stolen_value);
         }
     }
 
     free(arg);
     pthread_exit(NULL);
+}
+
+// release a dataset that has just been removed from the hash table, see cache_write_deferred()
+static void free_expired_data(gpointer item)
+{
+    expiring = true;
+    free_hash_data(item);
+    expiring = false;
 }
 
 void free_hash_data(gpointer item)
@@ -736,7 +772,7 @@ int detach_dataset(const char *datasetid, int len, void *item)
     free(id);
 
     if (owner)
-        free_hash_data(item);
+        free_expired_data(item);
 
     return detached;
 }
