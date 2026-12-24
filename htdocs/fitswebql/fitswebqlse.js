@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-24.3";
+    return "JS2026-12-24.4";
 }
 
 function uuidv4() {
@@ -16741,7 +16741,10 @@ async function fetch_spectral_lines(datasetId, freq_start = 0, freq_end = 0) {
     xmlhttp.send();
 };
 
-async function fetch_image_spectrum(_datasetId, index, fetch_data, add_timestamp) {
+// refresh: re-load an image that is already being displayed (after changing the image quality)
+async function fetch_image_spectrum(_datasetId, index, fetch_data, add_timestamp, refresh = false) {
+    const requested_quality = image_quality;
+
     var rect = document.getElementById('mainDiv').getBoundingClientRect();
     var width = Math.round(rect.width - 20);
     var height = Math.round(rect.height - 20);
@@ -16759,6 +16762,19 @@ async function fetch_image_spectrum(_datasetId, index, fetch_data, add_timestamp
         url += '&timestamp=' + Date.now();
 
     xmlhttp.onreadystatechange = function () {
+        if (refresh && xmlhttp.readyState == 4) {
+            // the quality has been changed again in the meantime, a newer request is on its way
+            if (requested_quality != image_quality)
+                return;
+
+            // keep the current image if a new one is not available
+            if (xmlhttp.status != 200 && xmlhttp.status != 202) {
+                console.error("could not refresh the image, HTTP status:", xmlhttp.status);
+                hide_hourglass();
+                return;
+            }
+        }
+
         // 400: the server could not parse the request (it used to answer such requests with 404)
         if (xmlhttp.readyState == 4 && (xmlhttp.status == 404 || xmlhttp.status == 400)) {
             if (dataset_timeout != -1) {
@@ -16822,7 +16838,7 @@ async function fetch_image_spectrum(_datasetId, index, fetch_data, add_timestamp
 
             console.log("Server not ready, long-polling image again after 250ms.");
             setTimeout(function () {
-                fetch_image_spectrum(_datasetId, index, fetch_data, true);
+                fetch_image_spectrum(_datasetId, index, fetch_data, true, refresh);
             }, 250);
         }
 
@@ -16877,9 +16893,16 @@ async function fetch_image_spectrum(_datasetId, index, fetch_data, add_timestamp
 
                 var received_msg = xmlhttp.response;
 
+                // a newer request might have been made while waiting
+                if (refresh && requested_quality != image_quality)
+                    return;
+
                 if (received_msg.byteLength == 0) {
                     hide_hourglass();
-                    show_not_found();
+
+                    if (!refresh)
+                        show_not_found();
+
                     return;
                 }
 
@@ -16950,6 +16973,14 @@ async function fetch_image_spectrum(_datasetId, index, fetch_data, add_timestamp
                         }
 
                         console.log(tone_mapping);
+
+                        // only the precision changes, keep the user's display settings
+                        if (refresh) {
+                            let image = imageContainer[(plane_count > 1 ? i + 1 : index) - 1];
+
+                            if (image != null)
+                                tone_mapping = image.tone_mapping;
+                        }
 
                         tone_array[i] = tone_mapping;
                     }
@@ -17322,6 +17353,10 @@ async function fetch_image_spectrum(_datasetId, index, fetch_data, add_timestamp
                         let elapsed = Math.round(performance.now() - start);
 
                         console.log("image width: ", img_width, "height: ", img_height, "no. intensity planes:", plane_count, "elapsed: ", elapsed, "[ms]");
+
+                        // these elements are created again when displaying an image
+                        if (refresh)
+                            d3.selectAll("#hds_svg, #pvline, #pvmid, #compass").remove();
 
                         if (!spectrum_view) {
                             d3.select("#peak_tracking").remove();
@@ -19275,22 +19310,25 @@ function change_image_quality() {
 
     display_hourglass();
 
-    /*if (va_count == 1) {
-        fetch_image_spectrum(datasetId, 1, false, false);
-    } else {
-        for (let index = 1; index <= va_count; index++)
-            fetch_image_spectrum(datasetId[index - 1], index, false, false);
-    }*/
-
-    // use the WebSocket connection to fetch the images
-    // this functionality takes into account the user-adjustable frequency bounds
-
     image_count = 0;
     viewport_count = 0;
     spectrum_count = 0;
 
-    for (let index = 1; index <= va_count; index++)
-        cube_refresh(index);
+    for (let index = 1; index <= va_count; index++) {
+        let fitsData = fitsContainer[index - 1];
+
+        if (fitsData != null && fitsData.depth <= 1) {
+            // there is no spectrum to wait for
+            spectrum_count++;
+
+            // 2D images: download the image again, the server does not handle them via WebSockets
+            fetch_image_spectrum((va_count == 1) ? datasetId : datasetId[index - 1], index, false, true, true);
+        } else {
+            // data cubes: use the WebSocket connection to fetch the images
+            // this functionality takes into account the user-adjustable frequency bounds
+            cube_refresh(index);
+        }
+    }
 }
 
 function change_intensity_threshold(refresh) {
