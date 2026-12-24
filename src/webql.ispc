@@ -1800,7 +1800,8 @@ export void hds_image_spectrum_y(uniform int x1, uniform int x2, uniform float x
 export uniform int polarisation_simd_3(uniform float pixels[], uniform unsigned int8 mask[], uniform int plane_offset, uniform int stride, uniform int range, uniform int i, uniform int j, uniform int xmax, uniform int ymax, uniform float res[])
 {
     varying float intensity = 0.0f;
-    varying float angle = 0.0f;
+    varying float sumQ = 0.0f;
+    varying float sumU = 0.0f;
     varying int count = 0;
 
     foreach(jj=j ... min(j+range, ymax)+1, ii=i ... min(i+range, xmax)+1)
@@ -1822,23 +1823,23 @@ export uniform int polarisation_simd_3(uniform float pixels[], uniform unsigned 
 
           // derived values (ignore the potential division by zero)
           varying float tmp = sqrt(tmpQ * tmpQ + tmpU * tmpU)/tmpI ;
-          varying float tmpA = 0.5f * atan2(tmpU, tmpQ) ;
             
           // accumulate
           intensity += valid ? tmp : 0.0f ;
-          angle += valid ? tmpA : 0.0f ;
+          sumQ += valid ? tmpQ : 0.0f ;
+          sumU += valid ? tmpU : 0.0f ;
           count += valid ? 1 : 0 ;
         }
     }
     
     uniform float _intensity = reduce_add(intensity) ;
-    uniform float _angle = reduce_add(angle) ;
+    // the angles wrap around at +/-90 degrees: average the Stokes Q and U, never the angles themselves
+    uniform float _angle = 0.5f * atan2(reduce_add(sumU), reduce_add(sumQ)) ;
     uniform int _count = reduce_add(count) ;
 
     if(_count > 0)
     {
         _intensity /= (float)_count ;
-        _angle /= (float)_count ;
     } else
     {
         _intensity = 0.0f ;
@@ -1857,7 +1858,8 @@ export uniform int polarisation_simd_3(uniform float pixels[], uniform unsigned 
 export uniform int polarisation_simd_4(uniform float pixels[], uniform unsigned int8 mask[], uniform int plane_offset, uniform int stride, uniform int range, uniform int i, uniform int j, uniform int xmax, uniform int ymax, uniform float res[])
 {
     varying float intensity = 0.0f;
-    varying float angle = 0.0f;
+    varying float sumQ = 0.0f;
+    varying float sumU = 0.0f;
     varying int count = 0;    
 
     foreach(jj=j ... min(j+range, ymax)+1, ii=i ... min(i+range, xmax)+1)
@@ -1880,23 +1882,23 @@ export uniform int polarisation_simd_4(uniform float pixels[], uniform unsigned 
 
           // derived values (ignore the potential division by zero)
           varying float tmp = sqrt(tmpQ * tmpQ + tmpU * tmpU + tmpV * tmpV)/tmpI ;
-          varying float tmpA = 0.5f * atan2(tmpU, tmpQ) ;
             
           // accumulate
           intensity += valid ? tmp : 0.0f ;
-          angle += valid ? tmpA : 0.0f ;
+          sumQ += valid ? tmpQ : 0.0f ;
+          sumU += valid ? tmpU : 0.0f ;
           count += valid ? 1 : 0 ;
         }
     }
     
     uniform float _intensity = reduce_add(intensity) ;
-    uniform float _angle = reduce_add(angle) ;
+    // the angles wrap around at +/-90 degrees: average the Stokes Q and U, never the angles themselves
+    uniform float _angle = 0.5f * atan2(reduce_add(sumU), reduce_add(sumQ)) ;
     uniform int _count = reduce_add(count) ;
 
     if(_count > 0)
     {
         _intensity /= (float)_count ;
-        _angle /= (float)_count ;
     } else
     {
         _intensity = 0.0f ;

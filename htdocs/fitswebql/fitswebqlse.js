@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-23.1";
+    return "JS2026-12-24.0";
 }
 
 function uuidv4() {
@@ -3309,7 +3309,7 @@ function webgl_zoom_renderer(gl, height) {
             const target = 34;
             const range = Math.max(1, Math.floor(2 * viewport_zoom_settings.clipSize / target));
             const circular = zoom_shape == "circle";
-            const resized = DownsizePolarisation(polarisation.intensity, polarisation.angle, polarisation.mask, polarisation.pol_width, polarisation.pol_height, range, pol_xmin, pol_ymin, pol_xmax, pol_ymax, circular);
+            const resized = DownsizePolarisation(polarisation.intensity, polarisation.Q, polarisation.U, polarisation.mask, polarisation.pol_width, polarisation.pol_height, range, pol_xmin, pol_ymin, pol_xmax, pol_ymax, circular);
             console.log("zoom_rendering_loop polarisation:", resized);
 
             // re-use the statistics from the polarisation object
@@ -4240,7 +4240,7 @@ function DownsizeImagePolarisation(srcI, srcA, sw, sh, target, scale, xmin, ymin
     return { field: field, mean: mag_mean, std: mag_std, range: Math.max(1, range / scale) };
 }
 
-function DownsizePolarisation(srcI, srcA, mask, sw, sh, range, xmin = 0, ymin = 0, xmax = sw - 1, ymax = sh - 1, circular = false) {
+function DownsizePolarisation(srcI, srcQ, srcU, mask, sw, sh, range, xmin = 0, ymin = 0, xmax = sw - 1, ymax = sh - 1, circular = false) {
     console.log("DownsizePolarisation", sw, sh, range, xmin, ymin, xmax, ymax, circular);
 
     let index = previous_plane;
@@ -4272,7 +4272,8 @@ function DownsizePolarisation(srcI, srcA, mask, sw, sh, range, xmin = 0, ymin = 
     for (let i = xmin + 0 * di; i <= xmax - 0 * di; i += di) {
         for (let j = ymin + 0 * dj; j <= ymax - 0 * dj; j += dj) {
             let I = 0.0;
-            let A = 0.0;
+            let Q = 0.0;
+            let U = 0.0;
             let count = 0;
 
             for (let ii = i; ii < i + di; ii++) {
@@ -4293,7 +4294,8 @@ function DownsizePolarisation(srcI, srcA, mask, sw, sh, range, xmin = 0, ymin = 
 
                         if (mask[idx] > 0) {
                             I += srcI[idx];
-                            A += srcA[idx];
+                            Q += srcQ[idx];
+                            U += srcU[idx];
                             count++;
                         }
                     }
@@ -4308,7 +4310,9 @@ function DownsizePolarisation(srcI, srcA, mask, sw, sh, range, xmin = 0, ymin = 
                 // only add if x0 and y0 are within the image boundaries
                 if (x0 <= xmax && y0 <= ymax && x0 >= xmin && y0 >= ymin) {
                     I /= count;
-                    A /= count;
+
+                    // the angles wrap around at +/-90 degrees: average the Stokes Q and U, never the angles themselves
+                    let A = 0.5 * Math.atan2(U, Q); // radians
 
                     mag_mean += I;
                     mag_std += I * I;
@@ -4343,11 +4347,10 @@ function compute_polarisation(parameters, alpha, noplanes) {
 
     let len = alpha.length | 0;
 
-    // pre-allocate the arrays mL, mC, mT and angle
+    // pre-allocate the arrays mL, mC and mT
     var mL = new Float32Array(len);
     var mC = new Float32Array(len);
     var mT = new Float32Array(len);
-    var angle = new Float32Array(len);
     var mask = new Uint8Array(len);
 
     if (noplanes == 3) {
@@ -4372,19 +4375,15 @@ function compute_polarisation(parameters, alpha, noplanes) {
                 mask[i] = 0;
             }
 
-            if (tmpU == 0 && tmpQ == 0) {
-                angle[i] = NaN;
+            // the polarisation angle is undefined
+            if (tmpU == 0 && tmpQ == 0)
                 mask[i] = 0;
-            } else {
-                angle[i] = 0.5 * Math.atan2(tmpU, tmpQ); // radians                
-            }
 
             if (alpha[i] == 0) {
                 mask[i] = 0;
                 mL[i] = 0;
                 mC[i] = 0;
                 mT[i] = 0;
-                angle[i] = 0;
             } else {
                 mL[i] = tmpL;
                 mC[i] = tmpC;
@@ -4392,7 +4391,7 @@ function compute_polarisation(parameters, alpha, noplanes) {
             }
         }
 
-        return { intensity: mL, angle: angle, mask: mask };
+        return { intensity: mL, Q: StokesQ, U: StokesU, mask: mask };
     }
 
     if (noplanes == 4) {
@@ -4421,19 +4420,15 @@ function compute_polarisation(parameters, alpha, noplanes) {
                 mask[i] = 0;
             }
 
-            if (tmpU == 0 && tmpQ == 0) {
-                angle[i] = NaN;
+            // the polarisation angle is undefined
+            if (tmpU == 0 && tmpQ == 0)
                 mask[i] = 0;
-            } else {
-                angle[i] = 0.5 * Math.atan2(tmpU, tmpQ); // radians                
-            }
 
             if (alpha[i] == 0) {
                 mask[i] = 0;
                 mL[i] = 0;
                 mC[i] = 0;
                 mT[i] = 0;
-                angle[i] = 0;
             } else {
                 mL[i] = tmpL;
                 mC[i] = tmpC;
@@ -4441,7 +4436,7 @@ function compute_polarisation(parameters, alpha, noplanes) {
             }
         }
 
-        return { intensity: mT, angle: angle, mask: mask };
+        return { intensity: mT, Q: StokesQ, U: StokesU, mask: mask };
     }
 
     return null;
