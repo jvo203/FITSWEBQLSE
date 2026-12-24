@@ -4774,8 +4774,8 @@ contains
 
       status = 0; call FTGKYS(unit, 'FRAMEID', item%frameid, comment, status)
 
-      ! further examine the datasetid for any hints
-      if (status .eq. 0 .and. LEN_TRIM(value) .gt. 0) then
+      ! further examine the frameid for any hints
+      if (status .eq. 0 .and. LEN_TRIM(item%frameid) .gt. 0) then
          block
             integer pos
 
@@ -6064,72 +6064,60 @@ contains
       nlen = len(word)
       do i = 1, nlen
          ic = ichar(word(i:i))
-         if (ic >= 65 .and. ic < 90) word(i:i) = char(ic + 32)
+         if (ic >= 65 .and. ic <= 90) word(i:i) = char(ic + 32)
       end do
    end subroutine lower_case
 
    subroutine frame_reference_type(item)
       type(dataset), pointer, intent(inout) :: item
-      integer pos
+      character(len=len(item%ctype3)) :: ctype
 
-      pos = index(item%ctype3, 'F')
-      if (pos .ne. 0) item%has_frequency = .true.
+      ctype = adjustl(item%ctype3)
+      call lower_case(ctype)
 
-      pos = index(item%ctype3, 'f')
-      if (pos .ne. 0) item%has_frequency = .true.
-
-      pos = index(item%ctype3, 'V')
-      if (pos .ne. 0) item%has_velocity = .true.
-
-      pos = index(item%ctype3, 'v')
-      if (pos .ne. 0) item%has_velocity = .true.
+      ! keep in sync with <frame_reference_type> in fitswebqlse.js
+      ! the algorithm code needs to be ignored: FREQ-F2V is a frequency axis, VRAD-F2V is a velocity axis
+      if (index(ctype, 'freq') .ne. 0) then
+         item%has_frequency = .true.
+      else if (ctype(1:1) .eq. 'v' .or. ctype(1:4) .eq. 'felo') then
+         ! VRAD, VOPT, VELO and FELO (AIPS: an optical velocity on a regular frequency grid)
+         item%has_velocity = .true.
+      end if
 
    end subroutine frame_reference_type
 
    subroutine frame_reference_unit(item)
       type(dataset), pointer, intent(inout) :: item
+      character(len=len(item%cunit3)) :: cunit
 
-      if (trim(item%cunit3) .eq. 'Hz') then
+      cunit = adjustl(item%cunit3)
+      call lower_case(cunit)
+
+      ! keep in sync with <frame_reference_unit> in fitswebqlse.js
+      select case (trim(cunit))
+       case ('hz')
          item%has_frequency = .true.
          item%frame_multiplier = 1.0D0
-         return
-      end if
-
-      if (trim(item%cunit3) .eq. 'kHz') then
+       case ('khz')
          item%has_frequency = .true.
          item%frame_multiplier = 1.0D3
-         return
-      end if
-
-      if (trim(item%cunit3) .eq. 'MHz') then
+       case ('mhz')
          item%has_frequency = .true.
          item%frame_multiplier = 1.0D6
-         return
-      end if
-
-      if (trim(item%cunit3) .eq. 'GHz') then
+       case ('ghz')
          item%has_frequency = .true.
          item%frame_multiplier = 1.0D9
-         return
-      end if
-
-      if (trim(item%cunit3) .eq. 'THz') then
+       case ('thz')
          item%has_frequency = .true.
          item%frame_multiplier = 1.0D12
-         return
-      end if
-
-      if (trim(item%cunit3) .eq. 'm/s') then
+       case ('m/s', 'm s-1', 'm.s-1')
          item%has_velocity = .true.
          item%frame_multiplier = 1.0D0
-         return
-      end if
-
-      if (trim(item%cunit3) .eq. 'km/s') then
+       case ('km/s', 'km s-1', 'km.s-1')
          item%has_velocity = .true.
          item%frame_multiplier = 1.0D3
-         return
-      end if
+      end select
+
    end subroutine frame_reference_unit
 
    subroutine get_cdelt3(item, cdelt3)

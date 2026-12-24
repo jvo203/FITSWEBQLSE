@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-24.1";
+    return "JS2026-12-24.2";
 }
 
 function uuidv4() {
@@ -8869,43 +8869,46 @@ function zoom_beam(index = previous_plane) {
 function frame_reference_unit(index) {
     let fitsData = fitsContainer[index - 1];
 
-    if (fitsData.CUNIT3.toLowerCase() === "Hz".toLowerCase()) {
+    // keep in sync with <frame_reference_unit> in fits.f90
+    const cunit = fitsData.CUNIT3.trim().toLowerCase();
+
+    if (cunit === "hz") {
         has_frequency_info = true;
         frame_multiplier = 1;
         return;
     }
 
-    if (fitsData.CUNIT3.toLowerCase() === "kHz".toLowerCase()) {
+    if (cunit === "khz") {
         has_frequency_info = true;
         frame_multiplier = 1e3;
         return;
     }
 
-    if (fitsData.CUNIT3.toLowerCase() === "MHz".toLowerCase()) {
+    if (cunit === "mhz") {
         has_frequency_info = true;
         frame_multiplier = 1e6;
         return;
     }
 
-    if (fitsData.CUNIT3.toLowerCase() === "GHz".toLowerCase()) {
+    if (cunit === "ghz") {
         has_frequency_info = true;
         frame_multiplier = 1e9;
         return;
     }
 
-    if (fitsData.CUNIT3.toLowerCase() === "THz".toLowerCase()) {
+    if (cunit === "thz") {
         has_frequency_info = true;
         frame_multiplier = 1e12;
         return;
     }
 
-    if (fitsData.CUNIT3.toLowerCase() === "m/s".toLowerCase()) {
+    if (["m/s", "m s-1", "m.s-1"].includes(cunit)) {
         has_velocity_info = true;
         frame_multiplier = 1;
         return;
     }
 
-    if (fitsData.CUNIT3.toLowerCase() === "km/s".toLowerCase()) {
+    if (["km/s", "km s-1", "km.s-1"].includes(cunit)) {
         has_velocity_info = true;
         frame_multiplier = 1e3;
         return;
@@ -8915,12 +8918,17 @@ function frame_reference_unit(index) {
 function frame_reference_type(index) {
     let fitsData = fitsContainer[index - 1];
 
-    if (fitsData.CTYPE3.toLowerCase().includes("f")) {
+    // keep in sync with <frame_reference_type> in fits.f90
+    // the algorithm code needs to be ignored: FREQ-F2V is a frequency axis, VRAD-F2V is a velocity axis
+    const ctype = fitsData.CTYPE3.trim().toLowerCase();
+
+    if (ctype.includes("freq")) {
         has_frequency_info = true;
         return;
     }
 
-    if (fitsData.CTYPE3.toLowerCase().includes("v")) {
+    // VRAD, VOPT, VELO and FELO (AIPS: an optical velocity on a regular frequency grid)
+    if (ctype.startsWith("v") || ctype.startsWith("felo")) {
         has_velocity_info = true;
         return;
     }
