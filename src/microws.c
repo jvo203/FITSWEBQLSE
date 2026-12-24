@@ -31,7 +31,6 @@ void write_ws_composite_video(websocket_session *session, const int *seq_id, con
 
 // pv
 void write_ws_pv_diagram(websocket_session *session, const int *seq_id, const float *timestamp, int width, int height, int precision, const float *restrict pv, const float pmean, const float pstd, const float pmin, const float pmax, const int xmin, const int xmax, const double vmin, const double vmax, const int x1, const int y1, const int x2, const int y2);
-void write_ws_composite_pv_diagram(websocket_session *session, const int *seq_id, const float *timestamp, int width, int height, int precision, const float *restrict pv, const float *restrict pmean, const float *restrict pstd, const float *restrict pmin, const float *restrict pmax, const int xmin, const int xmax, const double vmin, const double vmax, const int x1, const int y1, const int x2, const int y2, int va_count);
 
 #ifdef POLL
 #include <poll.h>
@@ -630,148 +629,6 @@ static int parse_received_websocket_stream(websocket_session *session, char *buf
                 goto clean_ws_frame;
             }
 
-            if (strcmp(type, "composite_pv") == 0)
-            {
-                if (session->pv_exit)
-                    goto clean_ws_frame;
-
-                // parse the JSON request
-                struct pv_request *req = (struct pv_request *)malloc(sizeof(struct pv_request));
-
-                if (req == NULL)
-                    goto clean_ws_frame;
-
-                req->x1 = -1;
-                req->y1 = -1;
-                req->x2 = -1;
-                req->y2 = -1;
-                req->plane = 1;
-                req->width = 0;
-                req->height = 0;
-                req->frame_start = 0.0;
-                req->frame_end = 0.0;
-                req->ref_freq = 0.0;
-                req->deltaV = 0.0;
-                req->rest = false;
-                req->seq_id = 0;
-                req->timestamp = 0.0;
-                req->session = NULL;
-                req->va_count = 0;
-                req->ptr[0] = NULL;
-                req->ptr[1] = NULL;
-                req->ptr[2] = NULL;
-
-                for (off = 0; (off = mjson_next(frame_data, (int)frame_len, off, &koff, &klen, &voff, &vlen, &vtype)) != 0;)
-                {
-                    //  printf("key: %.*s, value: %.*s\n", klen, frame_data + koff, vlen, frame_data + voff);
-
-                    // 'x1'
-                    if (strncmp(frame_data + koff, "\"x1\"", klen) == 0)
-                        req->x1 = atoi2(frame_data + voff, vlen);
-
-                    // 'y1'
-                    if (strncmp(frame_data + koff, "\"y1\"", klen) == 0)
-                        req->y1 = atoi2(frame_data + voff, vlen);
-
-                    // 'x2'
-                    if (strncmp(frame_data + koff, "\"x2\"", klen) == 0)
-                        req->x2 = atoi2(frame_data + voff, vlen);
-
-                    // 'y2'
-                    if (strncmp(frame_data + koff, "\"y2\"", klen) == 0)
-                        req->y2 = atoi2(frame_data + voff, vlen);
-
-                    // 'plane'
-                    if (strncmp(frame_data + koff, "\"plane\"", klen) == 0)
-                        req->plane = atoi2(frame_data + voff, vlen);
-
-                    // 'width'
-                    if (strncmp(frame_data + koff, "\"width\"", klen) == 0)
-                        req->width = atoi2(frame_data + voff, vlen);
-
-                    // 'height'
-                    if (strncmp(frame_data + koff, "\"height\"", klen) == 0)
-                        req->height = atoi2(frame_data + voff, vlen);
-
-                    // 'frame_start'
-                    if (strncmp(frame_data + koff, "\"frame_start\"", klen) == 0)
-                        req->frame_start = atof2(frame_data + voff, vlen);
-
-                    // 'frame_end'
-                    if (strncmp(frame_data + koff, "\"frame_end\"", klen) == 0)
-                        req->frame_end = atof2(frame_data + voff, vlen);
-
-                    // 'ref_freq'
-                    if (strncmp(frame_data + koff, "\"ref_freq\"", klen) == 0)
-                        req->ref_freq = atof2(frame_data + voff, vlen);
-
-                    // 'deltaV'
-                    if (strncmp(frame_data + koff, "\"deltaV\"", klen) == 0)
-                        req->deltaV = atof2(frame_data + voff, vlen);
-
-                    // 'rest'
-                    if (strncmp(frame_data + koff, "\"rest\"", klen) == 0)
-                        if (strncmp(frame_data + voff, "true", vlen) == 0)
-                            req->rest = true;
-
-                    // 'seq_id'
-                    if (strncmp(frame_data + koff, "\"seq_id\"", klen) == 0)
-                        req->seq_id = atoi2(frame_data + voff, vlen);
-
-                    // 'timestamp'
-                    if (strncmp(frame_data + koff, "\"timestamp\"", klen) == 0)
-                        req->timestamp = atof2(frame_data + voff, vlen);
-                }
-
-                // next iterate through the multiple datasets launching individual channel threads
-                // tokenize session->multi
-                char *datasetId = session->multi != NULL ? strdup(session->multi) : NULL;
-                char *token = datasetId;
-                char *rest = token;
-                bool skip_frame = false;
-
-                while ((token = strtok_r(rest, ";", &rest)) != NULL)
-                {
-                    // there are only three (RGB) channels
-                    if (req->va_count >= (int)(sizeof(req->ptr) / sizeof(req->ptr[0])))
-                    {
-                        printf("[C] ignoring the extra datasets, only the first %d are used.\n", req->va_count);
-                        break;
-                    }
-
-                    void *item = get_dataset(token);
-
-                    if (item == NULL)
-                        continue;
-
-                    update_timestamp(item);
-
-                    // RGB
-                    req->ptr[req->va_count] = item;
-                    req->va_count++; // increment the channel count
-                }
-
-                free(datasetId);
-
-                if (req->va_count > 0)
-                {
-                    pthread_mutex_lock(&session->pv_mtx);
-
-                    // add the request to the circular queue
-                    ring_put(session->pv_ring, req);
-
-                    if (!session->pv_exit)
-                        pthread_cond_signal(&session->pv_cond); // wake up the pv event loop
-
-                    // finally unlock the mutex
-                    pthread_mutex_unlock(&session->pv_mtx);
-                }
-                else
-                    free(req);
-
-                goto clean_ws_frame;
-            }
-
             // [WS] {"type":"pv","x1":108,"y1":127,"x2":131,"y2":99,"width":1129,"height":801,"frame_start":146830393957.08142,"frame_end":147767129569,"ref_freq":147300000000,"deltaV":0,"rest":false,"timestamp":10713.300000000745}
             if (strcmp(type, "pv") == 0)
             {
@@ -805,8 +662,7 @@ static int parse_received_websocket_stream(websocket_session *session, char *buf
                 req->seq_id = 0;
                 req->timestamp = 0.0;
                 req->session = NULL;
-                req->va_count = 1;
-                req->ptr[0] = item;
+                req->ptr = item;
 
                 for (off = 0; (off = mjson_next(frame_data, (int)frame_len, off, &koff, &klen, &voff, &vlen, &vtype)) != 0;)
                 {
@@ -4395,12 +4251,6 @@ void write_ws_pv_diagram(websocket_session *session, const int *seq_id, const fl
     // release the memory
     free(compressed_pv);
 }
-
-void write_ws_composite_pv_diagram(websocket_session *session, const int *seq_id, const float *timestamp, int width, int height, int precision, const float *restrict pv, const float *restrict pmean, const float *restrict pstd, const float *restrict pmin, const float *restrict pmax, const int xmin, const int xmax, const double vmin, const double vmax, const int x1, const int y1, const int x2, const int y2, int va_count)
-{
-    // the composite P-V Diagram is no longer being used
-    printf("[C] <write_ws_composite_pv_diagram> not implemented as the composite P-V Diagram is no longer being used!\n");
-};
 
 void *ws_image_spectrum_response(void *ptr)
 {

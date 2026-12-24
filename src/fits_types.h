@@ -254,9 +254,7 @@ struct pv_request
     int seq_id;
     float timestamp;
 
-    // RGB channels (up to three)
-    int va_count;
-    void *ptr[3]; // item
+    void *ptr; // item
 
     // output (WebSocket session pointer)
     void *session;

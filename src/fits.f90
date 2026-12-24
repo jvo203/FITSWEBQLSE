@@ -244,9 +244,7 @@ module fits
       integer(c_int) :: seq_id
       real(c_float) :: timestamp
 
-      ! RGB channels (up to three)
-      integer(c_int) :: va_count
-      type(C_PTR) :: ptr(3)
+      type(C_PTR) :: ptr
 
       ! output (WebSocket session pointer)
       type(C_PTR) :: session
@@ -1494,20 +1492,6 @@ module fits
          type(C_PTR), value :: pv
       end subroutine write_pv_diagram
 
-      ! void write_composite_pv_diagram(int fd, int width, int height, int precision, const float *restrict pv, const float *restrict pmean, const float *restrict pstd, const float *restrict pmin, const float *restrict pmax, const int xmin, const int xmax, const double vmin, const double vmax, const int x1, const int y1, const int x2, const int y2, int va_count);
-      subroutine write_composite_pv_diagram(fd, width, height, precision, pv, pmean, pstd, pmin, pmax, xmin, xmax, vmin, vmax,&
-      & x1, y1, x2, y2, va_count) BIND(C, name='write_composite_pv_diagram')
-         use, intrinsic :: ISO_C_BINDING
-         implicit none
-
-         integer(c_int), value, intent(in) :: fd, width, height, precision, va_count
-         type(C_PTR), value :: pmean, pstd, pmin, pmax
-         integer(kind=c_int), value, intent(in) :: xmin, xmax
-         real(kind=c_double), value, intent(in) :: vmin, vmax
-         integer(kind=c_int), value, intent(in) :: x1, y1, x2, y2
-         type(C_PTR), value :: pv
-      end subroutine write_composite_pv_diagram
-
       ! void write_polarisation(int fd, int width, int height, int pol_target, const float *restrict intensity, const float *restrict angle, int precision)
       subroutine write_polarisation(fd, width, height, pol_target, intensity, angle, precision)&
       & BIND(C, name='write_polarisation')
@@ -1534,23 +1518,6 @@ module fits
          integer(kind=c_int), value, intent(in) :: x1, y1, x2, y2
          type(C_PTR), value :: pv
       end subroutine write_ws_pv_diagram
-
-      ! void write_ws_composite_pv_diagram(websocket_session *session, const int *seq_id, const float *timestamp, int width, int height, int precision, const float *restrict pv, const float *restrict pmean, const float *restrict pstd, const float *restrict pmin, const float *restrict pmax, const int xmin, const int xmax, const double vmin, const double vmax, const int x1, const int y1, const int x2, const int y2, int va_count);
-      subroutine write_ws_composite_pv_diagram(session, seq_id, timestamp, width, height, precision, pv, pmean, pstd, pmin, pmax,&
-      & xmin, xmax, vmin, vmax, x1, y1, x2, y2, va_count) BIND(C, name='write_ws_composite_pv_diagram')
-         use, intrinsic :: ISO_C_BINDING
-         implicit none
-
-         type(C_PTR), value :: session
-         integer(c_int), intent(in) :: seq_id
-         real(c_float), intent(in) :: timestamp
-         integer(c_int), value, intent(in) :: width, height, precision, va_count
-         type(C_PTR), value :: pmean, pstd, pmin, pmax
-         integer(kind=c_int), value, intent(in) :: xmin, xmax
-         real(kind=c_double), value, intent(in) :: vmin, vmax
-         integer(kind=c_int), value, intent(in) :: x1, y1, x2, y2
-         type(C_PTR), value :: pv
-      end subroutine write_ws_composite_pv_diagram
 
       ! void write_elapsed(int fd, const float* elapsed)
       subroutine write_elapsed(fd, elapsed) BIND(C, name='write_elapsed')
@@ -12283,13 +12250,13 @@ contains
       if (.not. c_associated(user)) return
       call c_f_pointer(user, req)
 
-      if (.not. c_associated(req%ptr(1))) then
+      if (.not. c_associated(req%ptr)) then
          call release_session(req%session) ! decrement the session reference counter
          nullify (req) ! disassociate the FORTRAN pointer from the C memory region
          call free(user) ! release C memory
          return
       end if
-      call c_f_pointer(req%ptr(1), item)
+      call c_f_pointer(req%ptr, item)
 
       ! print *, 'P-V diagram for ', item%datasetid,&
       ! &', x1:', req%x1, ', y1:', req%y1, ', x2:', req%x2, ', y2:', req%y2,&
@@ -12566,324 +12533,6 @@ contains
       deallocate (resp)
 
    end subroutine send_ws_pv_diagram
-
-   subroutine get_pv_diagram(item, req, pixels, width, height, pmin, pmax, pmean, pstd, npoints, v1, v2)
-      use omp_lib
-      use :: unix_pthread
-      use, intrinsic :: iso_c_binding
-      implicit none
-
-      type(dataset), pointer, intent(inout) :: item
-      type(pv_request_f), pointer, intent(in) :: req
-      real(kind=c_float), allocatable, target, intent(out) :: pixels(:, :)
-      integer, intent(out) :: width, height
-      real(kind=c_float), intent(out) :: pmin, pmax, pmean, pstd
-      integer, intent(out) :: npoints
-      real(kind=8), intent(out) :: v1, v2
-
-      ! cluster
-      type(pv_request_t), target :: cluster_req
-      type(c_ptr) :: pid
-      integer(kind=c_int) :: rc
-
-      integer :: frame, first, last, length, i, j, max_threads, plane, max_planes
-      integer(c_int) :: x1, x2, y1, y2
-      integer :: prev_x, prev_y, cur_x, cur_y
-      integer, dimension(2) :: pos
-      integer, allocatable :: points(:, :)
-      real(kind=8) :: cdelt3
-
-      ! a decompression cache
-      real(kind=4), allocatable :: x(:, :, :)
-
-      ! the maximum exponent
-      integer :: max_exp
-
-      real(kind=c_float), allocatable, target :: pv(:, :), cluster_pv(:, :)
-      integer(kind=8) :: npixels
-      real(kind=8) :: f
-
-      ! image downscaling
-      real :: scale
-
-      ! timing
-      real(kind=8) :: t1, t2
-
-      ! get max_planes
-      max_planes = size(item%compressed, 2)
-
-      plane = max(req%plane, 1)
-      plane = min(plane, max_planes)
-
-      ! get the range of the cube planes
-      call get_spectrum_range(item, req%frame_start, req%frame_end, req%ref_freq, first, last)
-
-      length = last - first + 1
-
-      print *, 'first:', first, 'last:', last, 'length:', length, 'depth:', item%naxes(3), 'plane:', plane
-
-      call get_frame2freq_vel(item, first, req%ref_freq, req%deltaV, req%rest, f, v1)
-      call get_frame2freq_vel(item, last, req%ref_freq, req%deltaV, req%rest, f, v2)
-      print *, 'velocity range: v1:', v1, 'v2:', v2, ' [km/s]'
-
-      call get_cdelt3(item, cdelt3)
-
-      ! allocate the decompression cache
-      allocate (x(1:DIM, 1:DIM, first:last))
-
-      ! reduce the number of threads to avoid oversubscription (all three RGB channels are done in parallel)
-      max_threads = max(1, get_max_threads()/req%va_count)
-
-      ! sanity checks
-      x1 = max(min(req%x1, item%naxes(1)), 1)
-      y1 = max(min(req%y1, item%naxes(2)), 1)
-      x2 = max(min(req%x2, item%naxes(1)), 1)
-      y2 = max(min(req%y2, item%naxes(2)), 1)
-
-      print *, 'x1:', x1, 'y1:', y1, 'x2:', x2, 'y2:', y2
-
-      ! enumerate the points along the line
-      call get_line_points(x1, y1, x2, y2, points, npoints)
-
-      print *, 'npoints:', npoints
-
-      ! there will be at least one point
-      ! allocate the pv array using an appropriate astronomical orientation convention
-      allocate (pv(npoints, first:last))
-      pv = 0.0
-
-      ! allocate the cluster pv array
-      allocate (cluster_pv(npoints, first:last))
-      cluster_pv = 0.0
-
-      ! launch a cluster thread (check if the number of cluster nodes is .gt. 0)
-      cluster_req%datasetid = c_loc(item%datasetid)
-      cluster_req%len = size(item%datasetid)
-
-      ! inputs
-      cluster_req%x1 = x1
-      cluster_req%y1 = y1
-      cluster_req%x2 = x2
-      cluster_req%y2 = y2
-      cluster_req%plane = plane
-      cluster_req%first = first
-      cluster_req%last = last
-
-      ! outputs
-      cluster_req%pv = c_loc(cluster_pv)
-      cluster_req%npoints = npoints
-      cluster_req%valid = .false.
-
-      ! launch a thread
-      pid = my_pthread_create(start_routine=c_funloc(fetch_pv_diagram), arg=c_loc(cluster_req), rc=rc)
-      ! end of cluster
-
-      ! start the timer
-      t1 = omp_get_wtime()
-
-      prev_x = 0
-      prev_y = 0
-
-      ! start with a head node
-      i = 0
-
-      ! traverse the array backwards for better cache locality
-      do j = npoints, 1, -1
-         i = i + 1
-         pos(:) = points(:, j)
-         ! print *, 'i', i, 'pos:', pos
-
-         if (i .gt. npoints) exit
-
-         cur_x = 1 + (pos(1) - 1)/DIM
-         cur_y = 1 + (pos(2) - 1)/DIM
-
-         if (cur_x .ne. prev_x .or. cur_y .ne. prev_y) then
-            ! print *, '[ws_] decompressing a fixed block @ cur_x:', cur_x, 'cur_y:', cur_y
-            prev_x = cur_x
-            prev_y = cur_y
-
-            ! decompress fixed blocks in parallel
-            !$omp PARALLEL DEFAULT(SHARED) SHARED(item)&
-            !$omp& PRIVATE(frame, max_exp)&
-            !$omp& NUM_THREADS(max_threads)
-            !$omp DO
-            do frame = first, last
-               ! skip frames for which there is no data on this node
-               if (.not. associated(item%compressed(frame, plane)%ptr)) cycle
-
-               max_exp = int(item%compressed(frame, plane)%ptr(cur_x, cur_y)%common_exp)
-               x(1:DIM, 1:DIM, frame) = dequantize(item%compressed(frame, plane)%ptr(cur_x, cur_y)%mantissa,&
-               & max_exp, significant_bits)
-            end do
-            !$omp END DO
-            !$omp END PARALLEL
-         end if
-
-         ! get the spectrum for each frame
-         do frame = first, last
-            ! skip frames for which there is no data on this node
-            if (.not. associated(item%compressed(frame, plane)%ptr)) cycle
-
-            ! this faster implementation uses a decompression cache
-            pv(i, frame) = real(x(pos(1) - (cur_x - 1)*DIM, pos(2) - (cur_y - 1)*DIM, frame)*cdelt3, kind=4)
-         end do
-      end do
-
-      ! end the timer
-      t2 = omp_get_wtime()
-
-      ! join a thread
-      rc = my_pthread_join(pid)
-
-      ! merge the cluster results
-      if (cluster_req%valid) then
-         print *, 'merging the cluster P-V diagram'
-         pv(:, :) = pv(:, :) + cluster_pv(:, :)
-      else
-         print *, 'P-V diagram cluster_req%valid:', cluster_req%valid
-      end if
-
-      print *, 'processed #points:', i, 'P-V diagram elapsed time: ', 1000*(t2 - t1), '[ms]'
-
-      ! get the downscaled image dimensions
-      scale = get_pv_image_scale(req%width, req%height, npoints, length)
-
-      print *, 'scale:', scale
-
-      if (scale .lt. 1.0) then
-         width = floor(scale*npoints)
-         height = floor(scale*length)
-
-         allocate (pixels(width, height))
-
-         if (scale .gt. 0.2) then
-            call resizeLanczos(c_loc(pv), npoints, length, c_loc(pixels), width, height, 3)
-         else
-            call resizeSuper(c_loc(pv), npoints, length, c_loc(pixels), width, height)
-         end if
-      else
-         width = npoints
-         height = length
-         pixels = pv
-      end if
-
-      ! start the timer
-      t1 = omp_get_wtime()
-
-      pmin = 1.0E30
-      pmax = -1.0E30
-
-      ! pixels statistics and image tone mapping transformation
-      npixels = int(width, kind=8)*int(height, kind=8)
-      call array_stat(c_loc(pixels), pmin, pmax, pmean, npixels)
-      pstd = array_std(c_loc(pixels), pmean, npixels)
-      call standardise_array(c_loc(pixels), pmean, pstd, npixels)
-
-      ! end the timer
-      t2 = omp_get_wtime()
-
-      print *, 'P-V min:', pmin, 'max:', pmax, 'mean:', pmean, 'std:', pstd, 'elapsed time:', 1000*(t2 - t1), '[ms]'
-
-      ! free the decompression cache
-      deallocate (x)
-
-      ! free the points
-      deallocate (points)
-
-   end subroutine get_pv_diagram
-
-   recursive subroutine ws_composite_pv_request(user) BIND(C, name='ws_composite_pv_request')
-      use omp_lib
-      use :: unix_pthread
-      use, intrinsic :: iso_c_binding
-      implicit none
-
-      type(C_PTR), intent(in), value :: user
-      type(pv_request_f), pointer :: req
-
-      ! RGB channels
-      integer :: tid ! loop counter
-      integer :: composite_width, composite_height, composite_npoints
-      real(kind=8) :: composite_v1, composite_v2
-      real(kind=c_float), allocatable, target :: composite_pixels(:, :, :)
-      real(kind=c_float), allocatable, target :: pmin(:), pmax(:), pmean(:), pstd(:)
-
-      if (.not. c_associated(user)) return
-      call c_f_pointer(user, req)
-
-      if (req%va_count .le. 0) then
-         call release_session(req%session) ! decrement the session reference counter
-         nullify (req) ! disassociate the FORTRAN pointer from the C memory region
-         call free(user) ! release C memory
-         return
-      end if
-
-      ! print *, 'Composite P-V diagram va_count: ', req%va_count,&
-      ! &', x1:', req%x1, ', y1:', req%y1, ', x2:', req%x2, ', y2:', req%y2,&
-      ! &', width:', req%width, ', height:', req%height, ', frame_start:', req%frame_start,&
-      ! & ', frame_end:', req%frame_end, ', ref_freq:', req%ref_freq, ', deltaV:', req%deltaV,&
-      ! &', rest:', req%rest, ', timestamp:', req%timestamp, ', fd:', req%fd
-
-      allocate (pmin(req%va_count))
-      allocate (pmax(req%va_count))
-      allocate (pmean(req%va_count))
-      allocate (pstd(req%va_count))
-
-      ! loop over the va_count
-      !$omp PARALLEL DEFAULT(SHARED) SHARED(req, pmin, pmax, pmean, pstd, composite_pixels, composite_width, composite_height)&
-      !$omp& SHARED(composite_npoints, composite_v1, composite_v2)&
-      !$omp& PRIVATE(tid)
-      !$omp DO
-      do tid = 1, req%va_count
-         block
-            type(dataset), pointer :: item
-            real(kind=c_float), allocatable, target :: pixels(:, :)
-            integer :: img_width, img_height
-            integer :: npoints
-            real(kind=8) :: v1, v2
-
-            if (.not. c_associated(req%ptr(tid))) cycle
-            call c_f_pointer(req%ptr(tid), item)
-
-            if (.not. allocated(item%compressed)) then
-               nullify (item)
-               cycle
-            end if
-
-            call get_pv_diagram(item, req, pixels, img_width, img_height, pmin(tid), pmax(tid), pmean(tid), pstd(tid),&
-            & npoints, v1, v2)
-
-            !$omp critical
-            if (.not. allocated(composite_pixels)) then
-               composite_width = img_width
-               composite_height = img_height
-               composite_npoints = npoints
-               composite_v1 = v1
-               composite_v2 = v2
-               allocate (composite_pixels(composite_width, composite_height, req%va_count))
-            end if
-            !$omp end critical
-
-            composite_pixels(:, :, tid) = pixels(:, :)
-            nullify (item)
-         end block
-      end do
-      !$omp END DO
-      !$omp END PARALLEL
-
-      ! send the composite P-V diagram via a WebSocket
-      call write_ws_composite_pv_diagram(req%session, req%seq_id, req%timestamp, composite_width, composite_height,&
-      & ZFP_PV_PRECISION, c_loc(composite_pixels), c_loc(pmean), c_loc(pstd), c_loc(pmin), c_loc(pmax),&
-      & 1, composite_npoints, composite_v1, composite_v2, req%x1, req%y1, req%x2, req%y2, req%va_count)
-
-      call release_session(req%session) ! decrement the session reference counter
-      nullify (req) ! disassociate the FORTRAN pointer from the C memory region
-      call free(user) ! release C memory
-
-      return
-
-   end subroutine ws_composite_pv_request
 
    recursive subroutine ws_image_spectrum_request(user) BIND(C, name='ws_image_spectrum_request')
       use omp_lib

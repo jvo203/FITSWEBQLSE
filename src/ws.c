@@ -412,10 +412,7 @@ void *pv_event_loop(void *arg)
             // pass the session to FORTRAN
             req->session = g_atomic_rc_box_acquire(session);
 
-            if (req->va_count == 1)
-                ws_pv_request(req);
-            else
-                ws_composite_pv_request(req);
+            ws_pv_request(req);
         }
     }
 

@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-24.2";
+    return "JS2026-12-24.3";
 }
 
 function uuidv4() {
@@ -18719,7 +18719,7 @@ function send_pv_request(x1, y1, x2, y2) {
     sent_seq_id++;
 
     var request = {
-        type: composite_view ? "composite_pv" : "pv",
+        type: "pv",
         x1: Math.round(x1),
         y1: Math.round(y1),
         x2: Math.round(x2),
