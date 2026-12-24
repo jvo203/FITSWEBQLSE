@@ -1,5 +1,5 @@
 function get_js_version() {
-    return "JS2026-12-24.0";
+    return "JS2026-12-24.1";
 }
 
 function uuidv4() {
@@ -16195,7 +16195,8 @@ function setup_image_selection(plane_index = previous_plane) {
                 if (moment_map == 'velocity' || moment_map == 'dispersion') {
                     bunit = "km/s";
                 } else {
-                    if (fitsData.depth > 1 && has_velocity_info)
+                    // the maximum is a peak value, it is not integrated over velocity
+                    if (fitsData.depth > 1 && has_velocity_info && moment_map != 'maximum')
                         bunit += '•km/s';
                 }
 
@@ -21498,7 +21499,8 @@ function display_legend(index = previous_plane) {
         if (fitsData.BUNIT != '') {
             bunit = fitsData.BUNIT.trim();
 
-            if (fitsData.depth > 1 && has_velocity_info)
+            // the maximum is a peak value, it is not integrated over velocity
+            if (fitsData.depth > 1 && has_velocity_info && moment_map != 'maximum')
                 bunit += '•km/s';
 
             bunit = "[" + bunit + "]";
