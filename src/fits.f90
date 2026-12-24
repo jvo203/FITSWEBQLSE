@@ -8990,7 +8990,7 @@ contains
 
       ! search space dimensionality
       integer, parameter :: noparams = 2
-      integer :: pop_size = 10*noparams ! a population size
+      integer, parameter :: pop_size = 10*noparams ! a population size
 
       real(float) :: min_val(noparams), max_val(noparams)
       type(Population) :: pop

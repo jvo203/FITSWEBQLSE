@@ -155,8 +155,9 @@ contains
       integer :: idx1, idx2, idx3
       integer :: i, d
 
-      real(float), dimension(:), pointer :: curr_sol, best_sol => null()
-      real(float), dimension(:), pointer :: best1_sol, best2_sol, best3_sol => null()
+      ! no initialisation here: it would make the pointers shared between threads (an implicit SAVE)
+      real(float), dimension(:), pointer :: curr_sol, best_sol
+      real(float), dimension(:), pointer :: best1_sol, best2_sol, best3_sol
 
       dim = pop%dim
       pop_size = pop%pop_size
