@@ -1,5 +1,6 @@
 # Compilation targets
 /fitswebqlse
+/fitswebqlse-check
 /testWavelets
 /zfp_compress
 /serialize

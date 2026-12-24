@@ -370,6 +370,29 @@ else
 	$(CC) $(CFLAGS) -o $(TARGET) $^ $(LIBS) $(IPP) $(MKL)
 endif
 
+# a slow build with run-time checks, for testing only: make check && ./fitswebqlse-check
+# FORTRAN: array bounds, unallocated / dangling pointers, loops; C: the address and undefined behaviour sanitizers
+# it has its own object files (*.chk.o) and modules, so it does not interfere with the normal build
+# jemalloc is left out because the address sanitizer needs its own memory allocator
+CHECK_DROP = -Xpreprocessor -Ofast -flto -funroll-loops -ftree-vectorize -mcmodel=large -Rpass%
+CHECK_CFLAGS = $(filter-out $(CHECK_DROP),$(CFLAGS)) -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
+CHECK_FLAGS = $(filter-out $(CHECK_DROP),$(FLAGS)) -Og -g -fbacktrace -fcheck=bounds,do,mem,pointer
+CHECK_MOD = check_modules
+CHECK_OBJ = $(patsubst %.o,%.chk.o,$(filter-out src/webql.o,$(OBJ)))
+
+%.chk.o: %.c
+	$(CC) $(CHECK_CFLAGS) $(DEF) $(INC) -MMD -o $@ -c $<
+
+%.chk.o: %.f90
+	@mkdir -p $(CHECK_MOD)
+	$(FORT) $(CHECK_FLAGS) $(MOD) -J$(CHECK_MOD) -o $@ -c $<
+
+-include $(CHECK_OBJ:%.o=%.d)
+
+.PHONY: check
+check: src/webql.o $(CHECK_OBJ)
+	$(CC) $(CHECK_CFLAGS) -o $(TARGET)-check $^ $(LIBS) $(IPP) $(MKL)
+
 # $(TCMALLOC) # tcmalloc also seg. faults on small memory allocations; perhaps a buggy x265 library corrupts the heap?
 # $(JEMALLOC) # jemalloc apparently is still a bit buggy, causes segmentation faults
 
@@ -439,4 +462,4 @@ contour:
 	g++ -Ofast tests/test_contouring.cpp
 
 clean:
-	rm -f $(ZFP)/src/*.o $(ZFP)/src/*.d src/*.mod src/*.o src/*.d src/*.optrpt *.mod *.o *.d *.optrpt $(TARGET) testWavelets
+	rm -f $(ZFP)/src/*.o $(ZFP)/src/*.d src/*.mod src/*.o src/*.d src/*.optrpt *.mod *.o *.d *.optrpt $(TARGET) $(TARGET)-check $(CHECK_MOD)/*.mod testWavelets
