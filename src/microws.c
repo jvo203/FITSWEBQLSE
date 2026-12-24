@@ -732,6 +732,13 @@ static int parse_received_websocket_stream(websocket_session *session, char *buf
 
                 while ((token = strtok_r(rest, ";", &rest)) != NULL)
                 {
+                    // there are only three (RGB) channels
+                    if (req->va_count >= (int)(sizeof(req->ptr) / sizeof(req->ptr[0])))
+                    {
+                        printf("[C] ignoring the extra datasets, only the first %d are used.\n", req->va_count);
+                        break;
+                    }
+
                     void *item = get_dataset(token);
 
                     if (item == NULL)
@@ -1840,6 +1847,14 @@ static int parse_received_websocket_stream(websocket_session *session, char *buf
                         req->timestamp = atof2(frame_data + voff, vlen);
                 }
 
+                // <plane> is used as an array index
+                if (req->plane < 1 || req->plane > (int)(sizeof(session->dmin) / sizeof(session->dmin[0])))
+                {
+                    printf("[C] ignoring a video request with an invalid plane %d\n", req->plane);
+                    free(req); // req->flux is NULL at this point, no need to free it
+                    goto clean_ws_frame;
+                }
+
                 // lock the stat mutex
                 pthread_mutex_lock(&session->stat_mtx);
 
@@ -1987,6 +2002,13 @@ static int parse_received_websocket_stream(websocket_session *session, char *buf
 
                 while ((token = strtok_r(rest, ";", &rest)) != NULL)
                 {
+                    // there are only three (RGB) channels
+                    if (req->va_count >= (int)(sizeof(req->ptr) / sizeof(req->ptr[0])))
+                    {
+                        printf("[C] ignoring the extra datasets, only the first %d are used.\n", req->va_count);
+                        break;
+                    }
+
                     void *item = get_dataset(token);
 
                     if (item == NULL)
@@ -3875,6 +3897,24 @@ void write_ws_json_polarisation(websocket_session *session, const int *seq_id, c
         free(compressed_json);
 }
 
+// the encoder reads all three planes: provide blank ones for the missing channels
+// (kept in the picture afterwards, freed together with it or when replaced by a real channel)
+static bool fill_missing_planes(websocket_session *session)
+{
+    for (int i = 0; i < 3; i++)
+    {
+        if (session->picture->planes[i] == NULL)
+            session->picture->planes[i] = calloc((size_t)session->image_width * session->image_height, sizeof(uint8_t));
+
+        if (session->picture->planes[i] == NULL)
+            return false;
+
+        session->picture->stride[i] = session->image_width;
+    }
+
+    return true;
+}
+
 void write_ws_video(websocket_session *session, const int *seq_id, const float *timestamp, const float *elapsed, const uint8_t *restrict pixels, const uint8_t *restrict mask)
 {
     if (session == NULL)
@@ -3902,19 +3942,23 @@ void write_ws_video(websocket_session *session, const int *seq_id, const float *
         return;
     }
 
+    // blank planes might have been left there by <write_ws_composite_video>
+    free(session->picture->planes[0]);
+    free(session->picture->planes[1]);
+
     session->picture->planes[0] = luma;
     session->picture->planes[1] = alpha;
-
-    session->picture->stride[0] = session->image_width;
-    session->picture->stride[1] = session->image_width;
 
     // RGB-encode
     x265_nal *pNals = NULL;
     uint32_t iNal = 0;
 
-    printf("[C] write_ws_video::x265_version_str: %s\n", x265_version_str);
-    int ret = x265_encoder_encode(session->encoder, &pNals, &iNal, session->picture, NULL); // x265 v4.1 and later
-    printf("[C] x265_encode::ret = %d, #frames = %d\n", ret, iNal);
+    if (fill_missing_planes(session))
+    {
+        printf("[C] write_ws_video::x265_version_str: %s\n", x265_version_str);
+        int ret = x265_encoder_encode(session->encoder, &pNals, &iNal, session->picture, NULL); // x265 v4.1 and later
+        printf("[C] x265_encode::ret = %d, #frames = %d\n", ret, iNal);
+    }
 
     for (unsigned int i = 0; i < iNal; i++)
     {
@@ -4030,7 +4074,6 @@ void write_ws_composite_video(websocket_session *session, const int *seq_id, con
             free(session->picture->planes[i]);
 
         session->picture->planes[i] = (uint8_t *)(pixels + plane_offset);
-        session->picture->stride[i] = session->image_width;
         plane_offset += plane_size;
     }
 
@@ -4038,9 +4081,12 @@ void write_ws_composite_video(websocket_session *session, const int *seq_id, con
     x265_nal *pNals = NULL;
     uint32_t iNal = 0;
 
-    printf("[C] write_ws_composite_video::x265_version_str: %s\n", x265_version_str);
-    int ret = x265_encoder_encode(session->encoder, &pNals, &iNal, session->picture, NULL); // x265 v4.1 and later
-    printf("[C] x265_encode::ret = %d, #frames = %d\n", ret, iNal);
+    if (fill_missing_planes(session))
+    {
+        printf("[C] write_ws_composite_video::x265_version_str: %s\n", x265_version_str);
+        int ret = x265_encoder_encode(session->encoder, &pNals, &iNal, session->picture, NULL); // x265 v4.1 and later
+        printf("[C] x265_encode::ret = %d, #frames = %d\n", ret, iNal);
+    }
 
     for (unsigned int i = 0; i < iNal; i++)
     {

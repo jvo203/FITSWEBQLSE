@@ -7671,6 +7671,19 @@ contains
 
    end subroutine image_request
 
+   ! the number of points to which a spectrum should be reduced given the display width <dx> sent by the client
+   pure integer function spectrum_threshold(dx, length) result(threshold)
+      implicit none
+
+      integer, intent(in) :: dx, length
+
+      threshold = dx/2
+
+      ! LTTB needs at least three points; without a sensible width keep the whole spectrum
+      if (threshold .lt. 3) threshold = length
+
+   end function spectrum_threshold
+
    subroutine LTTB(data, threshold, spectrum)
       implicit NONE
 
@@ -8624,7 +8637,7 @@ contains
          precision = ZFP_MEDIUM_PRECISION
       end if
 
-      threshold = req%dx/2
+      threshold = spectrum_threshold(req%dx, size(spectrum, 1))
 
       if (size(spectrum) .gt. threshold) then
          ! allocate and downsize the spectrum
@@ -11104,6 +11117,28 @@ contains
 
    end subroutine global_statistics
 
+   ! the frame, plane and dimensions come from the client (or from another cluster node)
+   logical function is_video_request_valid(item, frame, plane, width, height, downsize) result(valid)
+      implicit none
+
+      type(dataset), pointer, intent(in) :: item
+      integer(kind=c_int), intent(in) :: frame, plane, width, height
+      logical(kind=c_bool), intent(in) :: downsize
+
+      valid = .false.
+
+      if (.not. allocated(item%compressed)) return
+
+      if (frame .lt. 1 .or. frame .gt. size(item%compressed, 1)) return
+      if (plane .lt. 1 .or. plane .gt. size(item%compressed, 2)) return
+      if (width .lt. 1 .or. height .lt. 1) return
+
+      ! without downsizing the whole image is written directly to the output buffer
+      if (.not. downsize .and. (width .ne. item%naxes(1) .or. height .ne. item%naxes(2))) return
+
+      valid = .true.
+   end function is_video_request_valid
+
    recursive subroutine video_request(user) BIND(C, name='video_request')
       use :: unix_pthread
       use, intrinsic :: iso_c_binding
@@ -11129,7 +11164,7 @@ contains
       if (.not. c_associated(req%flux)) return
       call c_f_pointer(req%flux, flux, [req%len])
 
-      if (.not. allocated(item%compressed)) goto 6000
+      if (.not. is_video_request_valid(item, req%frame, req%plane, req%width, req%height, req%downsize)) goto 6000
       if (.not. associated(item%compressed(req%frame, req%plane)%ptr)) goto 6000
       ! OK, we've got the frame in question
 
@@ -11234,7 +11269,7 @@ contains
       ! print *, 'video_request_simd for ', item%datasetid, '; keyframe:', req%keyframe, 'frame:', &
       ! &req%frame, 'fill:', req%fill, 'fd:', req%fd
 
-      if (.not. allocated(item%compressed)) then
+      if (.not. is_video_request_valid(item, req%frame, req%plane, req%width, req%height, req%downsize)) then
          call release_session(req%session) ! video thread counter
          goto 5000
       end if
@@ -11433,6 +11468,8 @@ contains
 
       max_planes = size(item%compressed, 2)
 
+      ! the frame comes from another cluster node
+      if (req%frame .lt. 1 .or. req%frame .gt. size(item%compressed, 1)) goto 10000
       if (.not. associated(item%compressed(req%frame, max_planes)%ptr)) goto 10000
       ! OK, we've got the frame in question
 
@@ -11715,7 +11752,9 @@ contains
             if (.not. c_associated(req%ptr(tid))) cycle
             call c_f_pointer(req%ptr(tid), item)
 
-            if (.not. allocated(item%compressed)) then
+            if (.not. is_video_request_valid(item, req%frame(tid), req%plane(tid), req%width, req%height,&
+            & req%downsize)) then
+               pixels(:, :, tid) = int(req%fill, kind=1)
                nullify (item)
                cycle
             end if
@@ -13390,7 +13429,7 @@ contains
 
          call write_histogram(req%fd, c_loc(hist), NBINS*max_planes) ! there is no need to pass <max_planes> as the receiving side knows it
 
-         threshold = req%dx/2
+         threshold = spectrum_threshold(req%dx, size(spectrum, 1))
 
          if (size(spectrum, 1) .gt. threshold) then
             ! allocate the reduced spectrum
