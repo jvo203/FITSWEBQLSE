@@ -9138,6 +9138,96 @@ contains
       max_threads = get_max_threads()
    end subroutine de_window
 
+   ! how clearly a line fitted by de_window stands out from both its sides, in units of the noise
+   ! (zero if it cannot be measured)
+   pure real(c_float) function line_significance(mu, theta, sigma, view, mask)
+      implicit none
+
+      real(c_float), intent(in) :: mu, theta, sigma
+      real(c_float), intent(in) :: view(:, :)
+      logical(kind=c_bool), intent(in) :: mask(:, :)
+
+      integer, parameter :: OTHER = 0, LEFT = 1, RIGHT = 2, STRIP = 3
+      integer, parameter :: max_lag = 6
+
+      integer, allocatable :: region(:, :)
+      real(c_double), allocatable :: residual(:, :)
+      logical, allocatable :: valid(:, :)
+
+      real(c_double) :: x, side, mean(OTHER:STRIP), var(OTHER:STRIP), rest, noise, total, corr, factor
+      integer :: n(OTHER:STRIP), i, j, k, dimx, dimy, pairs
+
+      line_significance = 0.0
+
+      dimx = size(view, 1)
+      dimy = size(view, 2)
+
+      valid = mask
+      allocate (region(dimx, dimy))
+
+      ! the width of the areas on both sides of the line
+      side = max(2.0*sigma, 3.0)
+
+      ! the same geometry as in WindowSIMDErr
+      do j = 1, dimy
+         do i = 1, dimx
+            x = (i - mu)*cos(theta) - (j - 0.5*dimy)*sin(theta)
+
+            if (abs(x) .le. sigma) then
+               region(i, j) = STRIP
+            else if ((x .lt. -sigma - 1) .and. (x .ge. -sigma - 1 - side)) then
+               region(i, j) = LEFT
+            else if ((x .gt. sigma + 1) .and. (x .le. sigma + 1 + side)) then
+               region(i, j) = RIGHT
+            else
+               region(i, j) = OTHER
+            end if
+         end do
+      end do
+
+      do k = OTHER, STRIP
+         n(k) = count(valid .and. region .eq. k)
+         mean(k) = sum(real(view, c_double), mask=valid .and. region .eq. k)/max(n(k), 1)
+         var(k) = sum((view - mean(k))**2, mask=valid .and. region .eq. k)
+      end do
+
+      if ((n(STRIP) .lt. 5) .or. (min(n(LEFT), n(RIGHT)) .lt. 20)) return
+
+      noise = sqrt(sum(var(LEFT:STRIP))/sum(n(LEFT:STRIP)))
+      if (.not. (noise .gt. 0.0)) return
+
+      ! neighbouring pixels may share their noise (smoothed or resampled data),
+      ! so there are fewer independent pixels than it seems
+      rest = sum(mean(OTHER:RIGHT)*n(OTHER:RIGHT))/sum(n(OTHER:RIGHT))
+      residual = merge(view - merge(mean(STRIP), rest, region .eq. STRIP), 0.0_c_double, valid)
+      total = sum(residual**2)/count(valid)
+      factor = 1.0
+
+      do j = 1, 2
+         x = 1.0
+
+         do k = 1, min(max_lag, size(view, j) - 1)
+            if (j .eq. 1) then
+               pairs = count(valid(1 + k:, :) .and. valid(:dimx - k, :))
+               corr = sum(residual(1 + k:, :)*residual(:dimx - k, :))
+            else
+               pairs = count(valid(:, 1 + k:) .and. valid(:, :dimy - k))
+               corr = sum(residual(:, 1 + k:)*residual(:, :dimy - k))
+            end if
+
+            corr = corr/(max(pairs, 1)*total)
+            if (corr .lt. 0.05) exit
+
+            x = x + 2.0*corr
+         end do
+
+         factor = factor*x
+      end do
+
+      line_significance = real(min((mean(STRIP) - mean(LEFT))/sqrt(1.0d0/n(STRIP) + 1.0d0/n(LEFT)),&
+      & (mean(STRIP) - mean(RIGHT))/sqrt(1.0d0/n(STRIP) + 1.0d0/n(RIGHT)))/(noise*sqrt(factor)), c_float)
+   end function line_significance
+
    function bisect_angle(a, b, b0, w, gamma, mu, view, mask) result(angle)
       implicit none
 
@@ -9454,6 +9544,11 @@ contains
       real(kind=c_float) :: x0, b, w, gamma, mu, theta, angle
       integer :: angle1, angle2
 
+      ! a line has to stand out from the noise by this much to be tracked
+      real(kind=c_float), parameter :: min_significance = 5.0
+      real(kind=c_float) :: significance
+      logical :: tracked
+
       integer(c_int) :: precision
 
       ! start the timer
@@ -9503,10 +9598,10 @@ contains
       mu = find_peak(row, mask, x0)
       print *, 'x0:', x0, 'mu:', mu
 
+      tracked = .false.
+
       ! check the size of the viewport
-      if ((.not. req%tracking) .or. (size(viewport) .eq. 0) .or. ieee_is_nan(mu)) then
-         theta = 0.0
-      else
+      if (req%tracking .and. (size(viewport) .gt. 0) .and. (.not. ieee_is_nan(mu))) then
          ! initial parameters for the Gaussian
          b = average(viewport) ! bias = the average of the viewport
          w = maxval(viewport) - minval(viewport) - b ! Max[view] - Min[view] - bias
@@ -9528,6 +9623,15 @@ contains
          print *, 'Differential Evolution theta angle [rad]:', theta, ', degrees:',&
          & theta*180/3.1415926535897932384626433832795, 'mu:', mu, 'gamma:', gamma
 
+         ! ignore noise and broad humps (as wide as the fit allows)
+         significance = line_significance(mu, theta, gamma, view_pixels, view_mask)
+         tracked = (significance .gt. min_significance) .and. (gamma .lt. 0.95*size(view_pixels, 1)/5.0)
+         print *, 'line significance:', significance, 'tracked:', tracked
+      end if
+
+      if (.not. tracked) then
+         theta = 0.0
+      else
          ! y remains the same, x needs to be adjusted
          x = x1 + int(nint(mu)) - 1
 
