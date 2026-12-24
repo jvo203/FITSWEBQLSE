@@ -1375,12 +1375,12 @@ module fits
 
       end function CorrelationSIMD
 
-      ! export uniform float WindowSIMDErr(uniform float theta, uniform float w, uniform float mu, uniform float sigma, uniform float pixels[], uniform unsigned int8 mask[], uniform int dimx, uniform int dimy)
-      real(c_float) function WindowSIMDErr(theta, w, mu, sigma, pixels, mask, dimx, dimy) BIND(C, name="WindowSIMDErr")
+      ! export uniform float WindowSIMDErr(uniform float theta, uniform float b, uniform float mu, uniform float sigma, uniform float pixels[], uniform unsigned int8 mask[], uniform int dimx, uniform int dimy)
+      real(c_float) function WindowSIMDErr(theta, b, mu, sigma, pixels, mask, dimx, dimy) BIND(C, name="WindowSIMDErr")
          use, intrinsic :: ISO_C_BINDING
          implicit none
 
-         real(c_float), value, intent(in) :: theta, w, mu, sigma
+         real(c_float), value, intent(in) :: theta, b, mu, sigma
          type(C_PTR), value, intent(in) :: pixels, mask
          integer(c_int), value, intent(in) :: dimx, dimy
 
@@ -8762,7 +8762,8 @@ contains
       if (size(packed) .eq. 0) return
 
       mean = average(row)
-      threshold = mean + 1.5*stdm(row, mean) ! was 3.0 * std
+      ! the threshold is the drop in the signal after a peak, hence it must not include the background (mean) level
+      threshold = 1.5*stdm(row, mean)
 
       print *, 'peaks threshold:', threshold, 'max:', maxval(row), 'min:', minval(row)
 
@@ -9085,7 +9086,7 @@ contains
       ! evaluate the correlation for the population <max_iter> times
       do iter = 1, max_iter
          ! evaluate the population
-         !$omp parallel shared(pop, view, mask, w) private(i, cost, mu0, sigma0, theta0, genome)&
+         !$omp parallel shared(pop, view, mask, b) private(i, cost, mu0, sigma0, theta0, genome)&
          !$omp& NUM_THREADS(max_threads)
          !$omp do schedule(auto)
          do i = 1, pop_size
@@ -9098,7 +9099,7 @@ contains
             !theta0 = pop%curr(i)%genotype(2)
             !sigma0 = pop%curr(i)%genotype(3)
 
-            cost = WindowSIMDErr(theta0, w, mu0, sigma0, c_loc(view), c_loc(mask), dimx, dimy)
+            cost = WindowSIMDErr(theta0, b, mu0, sigma0, c_loc(view), c_loc(mask), dimx, dimy)
             pop%curr(i)%cost = cost
 
             if (cost .le. pop%best(i)%cost) then

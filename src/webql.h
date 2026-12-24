@@ -63,7 +63,7 @@ struct fixed_block_t {
 extern "C" {
 #endif // __cplusplus
     extern float CorrelationSIMD(float theta, float b, float w, float gamma, float mu, float * pixels, uint8_t * mask, int32_t dimx, int32_t dimy);
-    extern float WindowSIMDErr(float theta, float w, float mu, float sigma, float * pixels, uint8_t * mask, int32_t dimx, int32_t dimy);
+    extern float WindowSIMDErr(float theta, float b, float mu, float sigma, float * pixels, uint8_t * mask, int32_t dimx, int32_t dimy);
     extern void array_stat(float * pixels, float * pmin, float * pmax, float * pmean, int64_t npixels);
     extern float array_std(float * pixels, float pmean, int64_t npixels);
     extern float brightness_ratio(float * pixels, float black, float sensitivity, int32_t offset, int32_t total_size);

@@ -1684,33 +1684,54 @@ export uniform float CorrelationSIMD(uniform float theta, uniform float b, unifo
 }
 
 // a rectangular window (threshold) function
-export uniform float WindowSIMDErr(uniform float theta, uniform float w, uniform float mu, uniform float sigma, uniform float pixels[], uniform unsigned int8 mask[], uniform int dimx, uniform int dimy)
-{       
+// fit a bright strip (a line) on top of a flat background; for each strip the best line and background levels
+// in the least-squares sense are the averages of the pixels inside / outside the strip,
+// <b> (the average of all the pixels) is subtracted only in order to preserve the floating-point precision
+// returns the squared error relative to an image without any strip (the lower the better, 0.0 = no line)
+export uniform float WindowSIMDErr(uniform float theta, uniform float b, uniform float mu, uniform float sigma, uniform float pixels[], uniform unsigned int8 mask[], uniform int dimx, uniform int dimy)
+{
     varying float x0 = mu - 1.0f;
     varying float y0 = 0.5f * (float) dimy - 1.0f;
-    varying float partial_cost = 0.0f ;
 
-    foreach(j=0 ... dimy, i=0 ... dimx)    
+    varying float sum_in = 0.0f, sum_out = 0.0f;
+    varying int count_in = 0, count_out = 0;
+
+    foreach(j=0 ... dimy, i=0 ... dimx)
     {
-        varying int offset = j*dimx + i ;        
-        varying float view = pixels[offset] ;
-        varying unsigned int8 _mask = mask[offset] ;      
+        varying int offset = j*dimx + i ;
+        varying float view = pixels[offset] - b ;
+        varying unsigned int8 _mask = mask[offset] ;
 
         cif(_mask)
-        {            
+        {
             varying float x = ((float)i - x0) * cos(theta) - ((float)j - y0) * sin(theta) ; // rotation
 
-            // varying float y = (x >= -sigma) && (x <= sigma) ? w : 0.0f ; // a rectangular window function
-            // partial_cost += (view - y) * (view - y) ; // squared error
-
-            varying float tmp = (x >= -sigma) && (x <= sigma) ? (view - w) : view ; // a rectangular window function
-            partial_cost += tmp * tmp ; // squared error            
+            if ((x >= -sigma) && (x <= sigma)) // a rectangular window function
+            {
+                sum_in += view ;
+                count_in++ ;
+            }
+            else
+            {
+                sum_out += view ;
+                count_out++ ;
+            }
         }
     }
 
-    uniform float sum = reduce_add(partial_cost);
+    uniform float n_in = (uniform float) reduce_add(count_in);
+    uniform float n_out = (uniform float) reduce_add(count_out);
 
-    return sum ;
+    if (n_in == 0.0f || n_out == 0.0f)
+        return 0.0f ;
+
+    uniform float height = reduce_add(sum_in) / n_in - reduce_add(sum_out) / n_out ;
+
+    // only bright lines are of interest
+    if (!(height > 0.0f))
+        return 0.0f ;
+
+    return - height * height * n_in * (n_out / (n_in + n_out)) ;
 }
 
 // to be called from within FORTRAN "rotate_hds_image_spectrum_x"
