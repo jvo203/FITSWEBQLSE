@@ -11,7 +11,7 @@ module fits
 
    ! the number used at the beginning of the binary cache disk file
    ! when the number change is detected the binary cache gets invalidated and rebuilt
-   integer(kind=4), parameter :: MAGIC_NUMBER = 20261224
+   integer(kind=4), parameter :: MAGIC_NUMBER = 20261225
 
    integer(c_int), parameter :: ZFP_HIGH_PRECISION = 16
    integer(c_int), parameter :: ZFP_MEDIUM_PRECISION = 11
@@ -4821,6 +4821,15 @@ contains
       ! if (status .ne. 0) item%datamax = ieee_value(0.D0, ieee_quiet_nan)
       if (status .ne. 0) item%datamax = 1.0D30
 
+      ! X-ray: photon counts cannot be negative, so everything below a negative IGNRVAL is invalid too,
+      ! not only the value itself (see the X-RAY settings above)
+      if (item%is_xray .and. (item%ignrval .lt. 0.0)) item%datamin = max(item%datamin, item%ignrval)
+
+      ! the pixels are held in single precision and the header values may have been rounded too,
+      ! hence a small margin; otherwise the faintest / brightest pixels might be left out
+      item%datamin = item%datamin - 1.0D-6*abs(item%datamin)
+      item%datamax = item%datamax + 1.0D-6*abs(item%datamax)
+
       ! either keyword is valid
       status = 0; call FTGKYS(unit, 'LINE', item%line, comment, status)
       status = 0; call FTGKYS(unit, 'J_LINE', item%line, comment, status)
@@ -5437,7 +5446,8 @@ contains
 
                if ((.not. ieee_is_nan(tmp)) .and. (tmp .ge. item%datamin) .and. (tmp .le. item%datamax)) then
                   if (test_ignrval) then
-                     if (abs(tmp - item%ignrval) .le. epsilon(tmp)) then
+                     ! equal, give or take the single precision (the same test as in webql.ispc and fixed_array.f90)
+                     if (abs(tmp - real(item%ignrval, kind=4)) .le. 1.0E-6*abs(real(item%ignrval, kind=4))) then
                         ! skip the IGNRVAL pixels
                         local_buffer(j + plane_offset) = 0.0
                         local_mask(j) = .false.

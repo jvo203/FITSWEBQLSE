@@ -154,7 +154,7 @@ contains
       integer :: i, j, pos
 
       !  pick out all the NaN
-      where (ieee_is_nan(x) .or. (x .le. ignrval) .or. (x .lt. datamin) .or. (x .gt. datamax))
+      where (ieee_is_nan(x) .or. (abs(x - ignrval) .le. 1.0E-6*abs(ignrval)) .or. (x .lt. datamin) .or. (x .gt. datamax))
          mask = .true.
       elsewhere
          mask = .false.

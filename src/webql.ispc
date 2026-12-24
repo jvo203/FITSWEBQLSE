@@ -67,12 +67,16 @@ export void make_image_spectrumF32(uniform float src[], uniform float pixels[], 
 
   // print ("npixels: %, frame_min: %, frame_max: %, datamin: %, datamax: %, cdelt3: %, ignrval: %\n", npixels, frame_min, frame_max, datamin, datamax, cdelt3, ignrval);
 
+  // the pixels to be ignored are equal to ignrval, give or take the single precision
+  uniform float ignore = (uniform float) ignrval ;
+  uniform float tolerance = 1.0e-6f * abs(ignore) ;
+
   foreach(i=0 ... npixels)
     {      
       float tmp = src[i];
 
       //next the min/max values & the mask
-      cif(!(isnan(tmp) || isinf(tmp)) && (tmp > ignrval) && (tmp >= datamin) && (tmp <= datamax))
+      cif(!(isnan(tmp) || isinf(tmp)) && !(abs(tmp - ignore) <= tolerance) && (tmp >= datamin) && (tmp <= datamax))
         {
             vmin = min(vmin, tmp) ;
             vmax = max(vmax, tmp) ;
