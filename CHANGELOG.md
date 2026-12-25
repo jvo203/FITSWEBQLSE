@@ -1,3 +1,13 @@
+## [5.3.3] - 2026-12-25
+
+* **cluster**: fixed the double counting of channels, the handling of damaged caches as well as P-V diagrams and video frames
+* fixed the brightest / faintest pixels missing from images, the _*IGNRVAL*_ handling and the image quality setting for 2D images
+* fixed the channel lookup for descending velocity axes and missing rest frequencies
+* _*Stokes*_: average _*Q*_ and _*U*_ instead of the polarisation angles
+* _*Subaru HDS*_: improved the peak tracking in spectra
+* report incomplete FITS files instead of silently dropping channels
+* fixed several crashes and memory errors
+
 ## [5.3.2] - 2026-12-18
 
 * **security hardening**
